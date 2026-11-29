@@ -645,6 +645,7 @@ function vMakeup(){
   const groups={};pend.forEach(r=>(groups[r.sid]=groups[r.sid]||[]).push(r));
   const te=termEndInfo();
   return `<div class="stack">
+  ${te&&te.rows.some(x=>x.s.plan!=='points')?`<button class="btn block" onclick="App.creditAll()">一鍵折抵：${te.rows.filter(x=>x.s.plan!=='points').length} 位、${te.rows.filter(x=>x.s.plan!=='points').reduce((a,x)=>a+x.n,0)} 堂未補折抵${esc(te.N.name)}學費</button>`:''}
   ${te?`<button class="te-card" onclick="App.termEnd()"><div><b>期末未補課清單</b><span>${esc(te.T.name)}${te.days>=0?` 剩 ${te.days} 天結束`:' 已結束'} · ${te.rows.length} 位學生、${te.total} 堂未補，將折抵${esc(te.N.name)}</span></div><i>查看 ›</i></button>`:''}
   <div class="seg wide"><button class="${UI.mv==='week'?'on':''}" onclick="App.mv('week')">依星期</button><button class="${UI.mv!=='week'?'on':''}" onclick="App.mv('list')">依學生</button></div>
   ${UI.mv==='week'?vMkWeek(pend,up):`
@@ -705,6 +706,7 @@ function mkStuSheet(sid){const s=stu(sid),rs=pendingAbs().filter(r=>r.sid===sid)
     <div class="s">${esc(slotText(slot(r.key)))} 沒來${r.date>td?'（預先請假）':''}${(()=>{const m=S.makeups.find(x=>x.absId===r.id);return m&&m.date<r.date?` · ${md(m.date)} 已提前上`:''})()}${S.makeups.some(m=>m.absId===r.id)?' · <b style="color:var(--seal)">補課又沒來</b>':''}</div></div>
     <div class="row" style="flex-wrap:nowrap"><button class="btn sm" onclick="App.creditAbs('${r.id}')">折抵</button><button class="btn sm primary" onclick="App.mkForm('${r.id}')">安排補課</button></div></div>`).join('')}</div>
   <p class="muted">「折抵」是不補了，這堂從下期學費扣掉。</p>
+  ${s.plan!=='points'&&rs.length>1?`<button class="btn block" onclick="App.creditAll('${sid}')">全部折抵（${rs.length} 堂）</button>`:''}
   <button class="btn block" onclick="App.close()">關閉</button>`)}
 function mkForm(absId,mkId){
   const m=mkId?S.makeups.find(x=>x.id===mkId):null;
@@ -2387,7 +2389,8 @@ const App=window.App={
     const P=rosterApply(App._roster,$('#ri-from').value||today());save();UI.tab='students';UI.lv='all';closeSheet();render();toast(`已匯入：新增 ${P.newStu.length} 位、更新 ${P.upd} 位、${P.recs} 筆點名`)},
   teCopy(i){const te=termEndInfo({T:termById(App._te.T),N:nextTerm(termById(App._te.T))});copyText(termEndMsg(te.rows[i],te),$('#te-text'))},
   teCopyAll(){const te=termEndInfo({T:termById(App._te.T),N:nextTerm(termById(App._te.T))});copyText(te.rows.map(x=>termEndMsg(x,te)).join('\n\n────────\n\n'),$('#te-text'))},
-  teCreditAll(){const T=termById(App._te.T),N=nextTerm(T),te=termEndInfo({T,N});
+  teCreditAll(){return App.creditAll(null,App._te.T)},
+  _teCreditAllOld(){const T=termById(App._te.T),N=nextTerm(T),te=termEndInfo({T,N});
     const billed=te.rows.filter(x=>S.purchases.some(p=>p.sid===x.s.id&&p.termId===N.id)).map(x=>x.s.name);
     confirmSheet(`把 ${te.rows.length} 位學生、共 ${te.total} 堂未補的課，全部折抵「${esc(N.name)}」學費？${billed.length?`<br><b>${billed.map(esc).join('、')} 的${esc(N.name)}繳費單已經開了，請手動修改金額。</b>`:''}`,'全部折抵',()=>{
       te.rows.forEach(x=>x.abs.forEach(r=>S.makeups.push({id:uid(),sid:x.s.id,absId:r.id,type:'credit',termId:N.id,date:N.start,slotId:null})));
@@ -2433,6 +2436,32 @@ const App=window.App={
     if(!T){toast('請先到設定新增下一期');return}
     confirmSheet(`把 ${esc(stu(r.sid).name)} ${mdwk(r.date)} 沒來的課，折抵「${esc(T.name)}」的學費？下期需繳的堂數會少 1 堂。${S.purchases.some(p=>p.sid===r.sid&&p.termId===T.id)?'<br><b>這期的繳費單已經開了，請手動修改金額。</b>':''}`,'折抵學費',()=>{S.makeups.push({id:uid(),sid:r.sid,absId:rid,type:'credit',termId:T.id,date:T.start,slotId:null});save();render();toast('已折抵下期學費')},false)},
   sfLv(){const l=$('#sf-level').value,sel=$('#sf-slot');if(!sel)return;const x=slotsSorted().find(x=>x.level===l);if(x)sel.value=x.id},
+  /* 一鍵折抵：把下一期開始前還沒補的課，折抵下一期學費。
+     下一期還沒開單 → 續繳時自動少收；已開單但未收款 → 自動把繳費單減掉這幾堂；已收款 → 不動，這幾堂留在剩餘堂數，下次續繳時扣掉。 */
+  creditAll(only,tid){const T=tid?termById(tid):null,te=termEndInfo(T&&nextTerm(T)?{T,N:nextTerm(T)}:null);
+    if(!te){toast('請先到設定新增下一期');return}
+    const rows=te.rows.filter(x=>x.s.plan!=='points'&&(!only||x.s.id===only));if(!rows.length){toast('沒有可以折抵的課');return}
+    const N=te.N;App._cr={N:N.id,T:te.T.id,only:only||null};
+    const bill=x=>S.purchases.find(p=>p.sid===x.s.id&&p.termId===N.id);
+    sheet(`<h2>一鍵折抵</h2><p class="muted" style="margin-top:0">${esc(te.T.name)}還沒補的課不補了，每堂折抵${esc(N.name)}學費 ${money(N.price)}。取消勾選的學生會保留補課。</p>
+    ${only?'':`<div class="row" style="margin-bottom:8px"><button class="btn ghost sm" onclick="App.crAll(true)">全選</button><button class="btn ghost sm" onclick="App.crAll(false)">全不選</button><span class="spacer"></span><span class="muted" id="cr-sum"></span></div>`}
+    <div class="card" style="box-shadow:none;background:var(--soft)">${rows.map(x=>{const p=bill(x);
+      return `<label class="li" style="cursor:pointer"><input type="checkbox" class="cr-ck" value="${x.s.id}" data-n="${x.n}" checked onchange="App.crSum()" style="width:22px;height:22px;accent-color:var(--indigo)">
+      <div class="main"><div class="t">${esc(x.s.name)} ${lvTag(x.s)}</div><div class="s num">${x.abs.map(r=>md(r.date)).join('、')}</div>
+      <div class="s">${!p?`還沒開${esc(N.name)}的繳費單，續繳時會自動少收 ${x.n} 堂`:!p.paid?`${esc(N.name)}繳費單會改成 <b>${Math.max(0,p.lessons-x.n)} 堂 ${money(p.amount-x.n*N.price)}</b>（原本 ${p.lessons} 堂 ${money(p.amount)}）`:`${esc(N.name)}已收款，這 ${x.n} 堂會留在剩餘堂數，下次續繳時扣掉`}</div></div>
+      <div class="r"><span class="mk-n">${x.n}<small>堂</small></span><div class="muted num">−${money(x.n*N.price)}</div></div></label>`}).join('')}</div>
+    <div class="grid2" style="margin-top:12px"><button class="btn" onclick="App.close()">取消</button><button class="btn primary" id="cr-go" onclick="App.creditAllDo()">折抵</button></div>`);App.crSum()},
+  crAll(on){document.querySelectorAll('.cr-ck').forEach(x=>x.checked=on);App.crSum()},
+  crSum(){const c=[...document.querySelectorAll('.cr-ck')].filter(x=>x.checked),n=c.reduce((a,x)=>a+(+x.dataset.n),0),N=termById(App._cr.N);
+    const b=$('#cr-go');if(b){b.disabled=!c.length;b.textContent=c.length?`折抵 ${n} 堂 ${money(n*N.price)}`:'請勾選學生'}
+    const sm=$('#cr-sum');if(sm)sm.textContent=`已選 ${c.length} 位`},
+  creditAllDo(){const o=App._cr,T=termById(o.T),N=termById(o.N),te=termEndInfo({T,N});
+    const pick=new Set([...document.querySelectorAll('.cr-ck')].filter(x=>x.checked).map(x=>x.value));let n=0,ppl=0,changed=0;
+    for(const x of te.rows){if(!pick.has(x.s.id)||x.s.plan==='points')continue;ppl++;
+      const p=S.purchases.find(q=>q.sid===x.s.id&&q.termId===N.id&&!q.paid);
+      for(const r of x.abs){S.makeups.push({id:uid(),sid:x.s.id,absId:r.id,type:'credit',termId:N.id,date:N.start,slotId:null,...(p?{purchaseId:p.id}:{})});n++}
+      if(p){p.lessons=Math.max(0,(+p.lessons||0)-x.n);p.amount=(+p.amount||0)-x.n*N.price;p.note=[p.note,`折抵沒來 ${x.n} 堂`].filter(Boolean).join('、');changed++}}
+    save();closeSheet();render();haptic&&haptic('success');toast(`已折抵 ${ppl} 位、${n} 堂${changed?`，${changed} 張繳費單已更新`:''}`)},
   sv(v){UI.sv=v;render()},
   mv(v){UI.mv=v;render()},
   mwd(d){UI.mwd=d;UI.mslot=UI.mslot==='all'?'all':null;render()},
