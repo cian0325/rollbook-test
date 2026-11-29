@@ -136,7 +136,7 @@ header.top .studio{font-size:var(--fs-xs);color:var(--indigo);font-weight:700;le
 /* ---------- 篩選、分段、標籤 ---------- */
 .chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
-.chip{border:0;background:var(--card);box-shadow:var(--sh-1);border-radius:var(--r-full);padding:6px 14px;font-size:var(--fs-sm);white-space:nowrap;color:var(--ink)}
+.chip{flex-shrink:0;border:0;background:var(--card);box-shadow:var(--sh-1);border-radius:var(--r-full);padding:6px 14px;font-size:var(--fs-sm);white-space:nowrap;color:var(--ink)}
 .chip.on{background:var(--ink);color:var(--paper);box-shadow:none}
 .seg{display:inline-flex;background:var(--soft);border-radius:var(--r-md);padding:3px}
 .seg button{border:0;background:none;padding:6px 14px;border-radius:var(--r-sm);font-size:var(--fs-sm);color:var(--ink-2)}
@@ -549,7 +549,12 @@ function render(){if(!WORKS_ON&&UI.tab==='works')UI.tab='roll';
   const n=pendingAbs().length+upcomingMk().filter(m=>mkStatus(m)!=='scheduled').length;
   const bd=$('#mk-badge');if(bd){bd.textContent=n;bd.hidden=!n}
   const v={roll:vRoll,makeup:vMakeup,students:vStudents,works:vWorks,pay:vPay,stats:vStats,settings:vSettings}[UI.tab];
+  // 重畫時保留橫向捲動位置（例如點名頁的時段列），不然每點一次就跳回最左邊
+  const keep=[...document.querySelectorAll('#main .chips')].map(e=>e.scrollLeft);
   $('#main').innerHTML=(S.sample?`<div class="banner"><span>目前顯示的是範例資料</span><button onclick="App.askClearSample()">清除範例</button></div>`:'')+(UI.tab==='pay'||UI.tab==='stats'?`<div style="margin-bottom:12px">${moneySeg()}</div>`:'')+v();
+  document.querySelectorAll('#main .chips').forEach((e,i)=>{if(keep[i]!=null)e.scrollLeft=keep[i];
+    const on=e.querySelector('.chip.on');if(!on)return;const L=on.offsetLeft-e.offsetLeft,R=L+on.offsetWidth;
+    if(L<e.scrollLeft)e.scrollLeft=L-16;else if(R>e.scrollLeft+e.clientWidth)e.scrollLeft=R-e.clientWidth+16});
 }
 document.querySelectorAll('#tabs button,#set-btn').forEach(b=>b.onclick=()=>{
   // 帳務：在繳費／統計之間切換時，按底部按鈕留在目前那一頁
