@@ -1183,8 +1183,9 @@ function termEndInfo(sel){
   const rows=[];
   for(const s of S.students.filter(x=>x.active)){
     const abs=pendBefore(s.id,N);if(!abs.length)continue;
-    const r=renewal(s,N),lv=level(s.level);
-    rows.push({s,abs,n:abs.length,credit:abs.length*N.price,r,lv});
+    const lv=level(s.level);let rn=null;
+    // 續期試算比較花時間，要用到時才算（點名頁只需要人數）
+    rows.push({s,abs,n:abs.length,credit:abs.length*N.price,get r(){return rn||(rn=renewal(s,N))},lv});
   }
   rows.sort((a,b)=>b.n-a.n||a.s.name.localeCompare(b.s.name,'zh-Hant'));
   const days=Math.round((parse(tEnd(T))-parse(today()))/864e5);
