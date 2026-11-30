@@ -415,7 +415,9 @@ const termEnd=(start,weeks)=>addDays(start,weeks*7-1);
 /* ---------- storage ---------- */
 const KEY='rollbook-test.v3';
 function load(){try{const t=localStorage.getItem(KEY);return t?JSON.parse(t):null}catch(e){return null}}
-function save(){RM.clear();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(typeof CLOUD!=='undefined'&&CLOUD.user)cloudSchedule()}
+// 手機儲存空間滿了寫不進去時要讓老師知道，不能默默失敗
+let storeWarnAt=0;function storeFail(e){if(Date.now()-storeWarnAt<60000)return;storeWarnAt=Date.now();toast('手機儲存空間不夠，這次修改沒有存進手機！請先到設定備份，再聯絡我處理',6000)}
+function save(){RM.clear();for(const k in IDX)delete IDX[k];try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){storeFail(e)}if(typeof CLOUD!=='undefined'&&CLOUD.user)cloudSchedule()}
 let S;
 
 /* ---------- 時段 ---------- */
@@ -475,7 +477,8 @@ const termAt=d=>S.terms.find(t=>t.start<=d&&d<=tEnd(t));
 const termById=id=>S.terms.find(t=>t.id===id);
 function nextTerm(t){const ts=termsSorted();const i=ts.findIndex(x=>x.id===t.id);return i>=0?ts[i+1]:null}
 // 下一期的堂數用學生目前的時段計算
-function termLessons(s,t){const sl=slot(curSlot(s));if(!sl)return 0;let n=0;for(let d=t.start;d<=tEnd(t);d=addDays(d,1))if(wd(d)===sl.wd&&!isClosed(d,sl.id))n++;return n}
+// 依該期每一天實際生效的時段算（學生預約下期換時段時才不會用到舊時段）
+function termLessons(s,t){return sessions(s,t.start,tEnd(t)).length}
 function termStats(sid,t){return rmemo('ts|'+sid+'|'+t.id+'|'+t.start+'|'+t.weeks,()=>termStats0(sid,t))}
 function termStats0(sid,t){
   const s=stu(sid),end=tEnd(t),td=today();
@@ -1556,7 +1559,7 @@ const FB_VER='10.12.2';
 const CLOUD={cfg:null,user:null,db:null,auth:null,status:'off',msg:'',timer:null,unsub:null,busy:false,again:false,remote:{},ready:false};
 const CM_KEY='rollbook-test.cloud',CB_KEY='rollbook-test.cloud.base';
 function lsGet(k,d){try{const t=localStorage.getItem(k);return t?JSON.parse(t):d}catch(e){return d}}
-function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){storeFail(e)}}
 let CM=lsGet(CM_KEY,{});          // {cfg, uid, email, base:{part:{rev,hash}}, lastSync, device}
 let CB=lsGet(CB_KEY,{});          // {part: json}  上次同步時的內容，三方合併用
 if(!CM.device){CM.device=Math.random().toString(36).slice(2,12);lsSet(CM_KEY,CM)}
@@ -1607,7 +1610,7 @@ function normalize(){
   S.levels=S.levels||defaultLevels();S.slots=S.slots||[];S.terms=S.terms||[];S.students=S.students||[];S.purchases=S.purchases||[];
   S.records=S.records||[];S.makeups=S.makeups||[];S.closures=S.closures||[];S.confirmed=S.confirmed||{};
 }
-function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){storeFail(e)}}
 
 /* 設定：貼上 Firebase 的 firebaseConfig（JS 物件或 JSON 都可以） */
 function parseFbConfig(t){
@@ -1644,7 +1647,7 @@ async function onUser(u){
   setCloud('syncing');
   try{
     const qs=await partsCol().get();qs.forEach(d=>CLOUD.remote[d.id]=d.data());
-    const hasRemote=Object.keys(CLOUD.remote).length>0,localEmpty=S.sample||!S.students.length;
+    const hasRemote=Object.keys(CLOUD.remote).length>0,localEmpty=(S.sample||!S.students.length)&&!Object.keys(CM.base||{}).length;// 這台同步過（例如剛清除資料）就照正常合併，不直接拿雲端蓋掉
     if(!hasRemote){if(!S.sample)await cloudPush(true);else setCloud('ok')}
     else if(localEmpty)takeRemote();
     else if(!Object.keys(CM.base||{}).length){firstLinkSheet();return}
@@ -1936,7 +1939,7 @@ function detectPaperV2(src){
   if(!bestQ)return null;
   // 4. 信心分數：四條邊各有多少真的貼著畫紙邊緣
   const near=new Uint8Array(N);for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(isE[y*w+x])for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const xx=x+dx,yy=y+dy;if(xx>=0&&yy>=0&&xx<w&&yy<h)near[yy*w+xx]=1}
-  const cov=[];for(let i=0;i<4;i++){const a=bestQ[i],b=bestQ[(i+1)%4],L=Math.hypot(b[0]-a[0],b[1]-a[1]);let hit=0,tot=0;
+  const cov=[];for(let i=0;i<4;i++){const a=bestQ[i],b=bestQ[(i+1)%4],L=Math.hypot(b[0]-a[0],b[1]-a[1]);let hit=0,tot=0;if(L<1e-6){cov.push(0);continue}
     for(let s=0;s<=L;s+=1){const x=Math.round(a[0]+(b[0]-a[0])*s/L),y=Math.round(a[1]+(b[1]-a[1])*s/L);if(x<0||y<0||x>=w||y>=h)continue;tot++;if(near[y*w+x])hit++}
     cov.push(tot?hit/tot:0)}
   const covMin=Math.min(...cov),covAvg=cov.reduce((s,v)=>s+v,0)/4;
@@ -1958,7 +1961,9 @@ function detectPaperV2(src){
 /* 精修：在較高解析度沿每條邊的法線方向找真正的顏色交界。
    - 先把邊對準最近的強交界（提高精度）。
    - 再往外看：如果外面是一條「均勻的淺色留白」然後才是交界，就把邊推出去（白紙留白跟桌面很像時）。 */
-function refineEdges(src,q){
+// 四邊形有兩個角重疊（邊長是 0）時不精修，避免算出 NaN
+const tinyQuad=q=>q.some((p,i)=>!(Math.hypot(q[(i+1)%4][0]-p[0],q[(i+1)%4][1]-p[1])>=2));
+function refineEdges(src,q){if(tinyQuad(q))return {q,grow:null};
   const S=900,k=Math.min(1,S/Math.max(src.width,src.height));
   const w=Math.round(src.width*k),h=Math.round(src.height*k);
   const cv=document.createElement('canvas');cv.width=w;cv.height=h;const g=cv.getContext('2d');g.drawImage(src,0,0,w,h);
@@ -1983,14 +1988,14 @@ function refineEdges(src,q){
     if(bs<6)t0=0;
     // 2. 往外找：留白要均勻、比外面亮或一樣、沿著邊顏色一致
     let tOut=t0;
-    if(bs>=6||true){
+    {
       const peaks=sc.filter(([t,v],i)=>t>t0+5&&v>=7&&(i===0||v>=sc[i-1][1])&&(i===sc.length-1||v>=sc[i+1][1]));
       for(const [t,v] of peaks){
         const lo=t0+3,hi=t-3;if(hi<=lo)continue;
         const means=[],devs=[],outs=[];
         for(let pi=0;pi<K;pi++){const c=[];for(let tt=lo;tt<=hi;tt++){const z=at(pi,tt);if(z)c.push(z)}if(c.length<2)continue;
           const m=[0,1,2].map(j=>c.reduce((s,z)=>s+z[j],0)/c.length);means.push(m);devs.push(Math.max(...c.map(z=>df(z,m))));
-          const o=at(pi,Math.min(T1,t+4));if(o)outs.push(df(m,o)>0?o:o)}
+          const o=at(pi,Math.min(T1,t+4));if(o)outs.push(o)}
         if(means.length<K/2)continue;
         devs.sort((x,y)=>x-y);const dev=devs[Math.floor(devs.length*.7)];
         const M=[0,1,2].map(j=>means.reduce((s,z)=>s+z[j],0)/means.length);
@@ -2013,7 +2018,7 @@ function refineEdges(src,q){
 /* 精修（像素以下的精度）：在原始解析度上，沿每條邊取 64 個點，
    每個點沿法線找「顏色從裡面變成外面」的正中間位置（50% 交界，影子在交界外側所以不會被算進去），
    再用 RANSAC 擬合直線（被手、蠟筆擋住的點自動剔除），角度也一起修正。 */
-function refineFine(src,q){
+function refineFine(src,q){if(tinyQuad(q))return null;
   const S=1600,k=Math.min(1,S/Math.max(src.width,src.height));
   const w=Math.round(src.width*k),h=Math.round(src.height*k);
   let d;
@@ -2086,7 +2091,7 @@ function refineFine(src,q){
 }
 /* 最後對準：在 1000 像素的照片上，每條邊在 ±3% 範圍內找「整條邊上顏色變化的中位數最大」的直線。
    取中位數，所以被手、貼紙或畫擋到幾段也不受影響；只有真正從頭到尾的紙邊分數會高。 */
-function refineSnap(src,q){
+function refineSnap(src,q){if(tinyQuad(q))return null;
   const S=1000,k=Math.min(1,S/Math.max(src.width,src.height)),w=Math.round(src.width*k),h=Math.round(src.height*k),N=w*h;
   const cv=document.createElement('canvas');cv.width=w;cv.height=h;const g=cv.getContext('2d');g.drawImage(src,0,0,w,h);const d=g.getImageData(0,0,w,h).data;
   const F=new Float32Array(N*3);for(let i=0;i<N;i++){const r=d[i*4],gg=d[i*4+1],b=d[i*4+2];F[i*3]=(r+gg+b)/3;F[i*3+1]=(r-gg)*1.3;F[i*3+2]=((r+gg)/2-b)*1.3}
@@ -2180,10 +2185,11 @@ function detectPaperV3(src){
 // 兩種情況都處理：畫紙佔滿畫面（第三版）／畫紙小小放在桌上（第二版）
 function detectPaper(src){
   let a=null,b=null;
-  try{a=detectPaperV3(src)}catch(e){a=null}
+  const okQ=r=>r&&r.q&&r.q.length===4&&r.q.every(p=>Number.isFinite(p[0])&&Number.isFinite(p[1]))?r:null;// 算壞的框（NaN）就當沒找到
+  try{a=okQ(detectPaperV3(src))}catch(e){a=null}
   if(a&&a.conf>=.35)return a;
   // 第三版沒把握時才看第二版：第二版的框要夠大（不是畫裡的一小塊），而且比較有把握
-  try{b=detectPaperV2(src)}catch(e){b=null}
+  try{b=okQ(detectPaperV2(src))}catch(e){b=null}
   const big=r=>{if(!r||!r.q)return 0;const q=r.q;return Math.abs((q[2][0]-q[0][0])*(q[3][1]-q[1][1])-(q[2][1]-q[0][1])*(q[3][0]-q[1][0]))/2/(src.width*src.height)};
   if(b&&!a)return b;if(!b)return a;
   return (b.conf>a.conf+.15&&big(b)>.2)?b:a;
@@ -2365,7 +2371,7 @@ async function wkPrep(files){
   for(const f of files){
     try{const c=await fileToCanvas(f);let r=null;try{r=detectPaper(c)}catch(e){r=null}
       const x={id:uid()+Date.now().toString(36),sid:WK.sid,f,quad:r?r.q:fullQuad(c),conf:r?r.conf:0,found:!!r,crop:true,title:(WK.title||'').trim(),term:WK.term||'',kind:WK.kind,at:Date.now()};
-      x.prev=wkPrev(c,x);WK.items.push(x);await wqPut(x)}
+      x.prev=wkPrev(c,x);c.width=0;c.height=0;WK.items.push(x);await wqPut(x)}
     catch(e){toast(e.message||'讀不到這張照片')}
     WK.done++;const pg=$('.wk-prog i');if(pg&&pg.style)pg.style.width=Math.round(WK.done/WK.total*100)+'%';
     await new Promise(r=>setTimeout(r,0))}
@@ -2404,7 +2410,8 @@ const worksActions={
       try{const c=await fileToCanvas(x.f),out=x.crop?warp(c,x.quad):c,img=toJpeg(out),thumb=thumbOf(out),pid=Date.now().toString(36)+uid();
         const T=termById(x.term),meta={work:x.title||'',term:T?T.id:'',termName:T?T.name:'',kind:x.kind||'process',date:today(),at:base+ok,thumb,w:out.width,h:out.height};
         const bt=CLOUD.db.batch();bt.set(a.collection('photos').doc(pid),meta);bt.set(a.collection('full').doc(pid),{img});bt.update(a,{count:fv.increment(1),updatedAt:fv.serverTimestamp()});
-        await bt.commit();ok++;await wqDel(x.id);if(WK.photos)WK.photos.unshift({id:pid,...meta});s.album.count=(s.album.count||0)+1}
+        await bt.commit();ok++;await wqDel(x.id);if(out!==c){out.width=0;out.height=0}c.width=0;c.height=0;// iPhone 上畫布不會馬上回收，用完就清掉
+        if(WK.photos)WK.photos.unshift({id:pid,...meta});s.album.count=(s.album.count||0)+1}
       catch(e){fail++;left.push(x);WK.lastErr=errMsg(e)}
       WK.done++;const pg=$('.wk-prog i');if(pg&&pg.style)pg.style.width=Math.round(WK.done/WK.total*100)+'%'}
     WK.busy=false;if(ok)save();await wqRefresh();
@@ -2589,6 +2596,7 @@ const App=window.App={
     for(const o of rosterOf(D,K)){let st=dr[o.id];if(!st&&fill)st='present';const r=savedRec(o);
       if(!st){if(r)S.records=S.records.filter(x=>x!==r);continue}
       if(o.draft){   // 確認時才真正建立補課／加課
+        if(o.m.moveFrom){const old=o.m.moveFrom;if(!S.records.some(x=>x.mk===old))S.makeups=S.makeups.filter(x=>x.id!==old);delete o.m.moveFrom}
         if(o.m.early){const e=o.m.early;let fr=rec(o.s.id,e.date,e.key);
           if(!fr){fr={id:uid(),sid:o.s.id,date:e.date,key:e.key,status:'absent'};S.records.push(fr)}
           if(fr.status==='absent'&&!S.makeups.some(m=>m.absId===fr.id))o.m.absId=fr.id;delete o.m.early}
@@ -2601,10 +2609,13 @@ const App=window.App={
   unlock(){UI.editing[sessId(UI.date,UI.key)]=true;render()},
   // 臨時來上課：補以前沒來的課／提前上之後會請假的課／加課
   walkInPick(sid){const s=stu(sid),D=UI.date,drafts=Object.values(UI.walkins).flat().filter(x=>x.sid===sid);
-    const taken=new Set(drafts.map(x=>x.absId)),takenE=new Set(drafts.filter(x=>x.early).map(x=>x.early.date+'|'+x.early.key));
+    const taken=new Set(drafts.map(x=>x.absId)),takenE=new Set(drafts.filter(x=>x.early).map(x=>x.early.date+'|'+x.early.key)),takenM=new Set(drafts.map(x=>x.moveFrom));
+    // 已經排好的補課（還沒上）：今天先來了，就把那筆改到今天，不要再多算一堂加課
+    const mv=S.makeups.filter(m=>m.sid===sid&&m.type!=='credit'&&['scheduled','closed'].includes(mkStatus(m))&&!(m.date===D&&m.slotId===UI.key)&&!takenM.has(m.id)).sort((a,b)=>a.date.localeCompare(b.date));
     const pend=pendingAbs(sid).filter(r=>!taken.has(r.id)&&r.date<D);
     const fut=sessions(s,addDays(D,1),addDays(D,63)).filter(x=>!rec(sid,x.date,x.key)&&!takenE.has(x.date+'|'+x.key)).slice(0,6);
     sheet(`<h2>${esc(s.name)} 今天來上課</h2><p class="muted" style="margin-top:0">這堂課算是：</p><div class="stack">
+    ${mv.length?`<div><div class="muted" style="margin-bottom:6px">已經排好的補課，改成今天上</div><div class="card">${mv.map(m=>{const ab=m.absId&&S.records.find(r=>r.id===m.absId),sl=slot(m.slotId);return `<button class="li" onclick="App.walkInDo('${sid}','move','${m.id}')"><div class="main"><div class="t">${ab?'補 '+mdwk(ab.date)+' 的課':'加課'}</div><div class="s">原本排在 ${mdwk(m.date)} ${sl?sl.start:''}，改到今天，原本那堂會取消</div></div><span class="pill">改今天</span></button>`}).join('')}</div></div>`:''}
     ${pend.length?`<div><div class="muted" style="margin-bottom:6px">補以前沒來的課</div><div class="card">${pend.map(r=>`<button class="li" onclick="App.walkInDo('${sid}','abs','${r.id}')"><div class="main"><div class="t">補 ${mdwk(r.date)} 的課</div><div class="s">${esc(slotText(slot(r.key)))} 沒來</div></div><span class="pill mkp">補課</span></button>`).join('')}</div></div>`:''}
     ${fut.length?`<div><div class="muted" style="margin-bottom:6px">提前上課（之後那堂會請假）</div><div class="card">${fut.map(x=>`<button class="li" onclick="App.walkInDo('${sid}','early','${x.date}|${x.key}')"><div class="main"><div class="t">提前上 ${mdwk(x.date)} 的課</div><div class="s">${esc(slotText(slot(x.key)))}・那天會自動記成請假，不會再出現在待補</div></div><span class="pill mkp">提前上課</span></button>`).join('')}</div></div>`:''}
     <button class="li card" onclick="App.walkInDo('${sid}','extra')"><div class="main"><div class="t">加課</div><div class="s">多上一堂，不抵任何一堂</div></div><span class="pill plan">加課</span></button>
@@ -2612,10 +2623,11 @@ const App=window.App={
   walkInDo(sid,mode,val){const k=sessId(UI.date,UI.key);
     if(!mode){const taken=new Set(Object.values(UI.walkins).flat().filter(x=>x.sid===sid).map(x=>x.absId));const p=pendingAbs(sid).find(r=>!taken.has(r.id));mode=p?'abs':'extra';val=p&&p.id}
     const m={id:uid(),sid,absId:mode==='abs'?val:null,date:UI.date,slotId:UI.key};
+    if(mode==='move'){const o=S.makeups.find(x=>x.id===val);if(!o)return;m.absId=o.absId||null;m.moveFrom=o.id}
     if(mode==='early'){const [d,key]=val.split('|');m.early={date:d,key}}
     const dr=draftOf(UI.date,UI.key);(UI.walkins[k]=UI.walkins[k]||[]).push(m);
     dr['m:'+m.id]='present';closeSheet();render();const ab=m.absId&&S.records.find(r=>r.id===m.absId);
-    toast(`${stu(sid).name} ${mode==='early'?'提前上 '+md(m.early.date)+' 的課':ab?'補 '+md(ab.date)+' 的課':'加課'}，按確認點名存檔`)},
+    toast(`${stu(sid).name} ${mode==='move'?'原本排好的補課改到今天':mode==='early'?'提前上 '+md(m.early.date)+' 的課':ab?'補 '+md(ab.date)+' 的課':'加課'}，按確認點名存檔`)},
   mkPick(d,id){$('#mk-date').value=d;App._mk.slotId=id;mkSlots()},
   mkSel(id){App._mk.slotId=id;mkSlots()},
   saveMk(){const o=App._mk,d=$('#mk-date').value;if(!d||!o.slotId){toast('請選擇日期和時段');return}
