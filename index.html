@@ -185,7 +185,7 @@ label.f input,label.f select,label.f textarea,.inp{border:1px solid transparent;
 .datebar .dlabel input{position:absolute;inset:0;opacity:0;width:100%;height:100%}
 .today-tag{font-size:11px;background:var(--seal);color:#fff;border-radius:4px;padding:0 5px;font-weight:700;font-family:var(--f-body)}
 .tally{display:grid;grid-template-columns:repeat(4,1fr);padding:12px 4px}
-.tally.t3{grid-template-columns:repeat(3,1fr)}.li.dim{opacity:.55}
+.tally.t3{grid-template-columns:repeat(3,1fr)}button,[onclick],[role=button]{touch-action:manipulation}.li.dim{opacity:.55}
 .tally div{text-align:center}
 .tally b{display:block;font-variant-numeric:tabular-nums;font-size:var(--fs-xl);line-height:1.3}
 .tally span{font-size:var(--fs-xs);color:var(--ink-2)}
@@ -401,9 +401,11 @@ const pad=n=>String(n).padStart(2,'0');
 const fmt=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const parse=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
 const today=()=>fmt(new Date());
-const addDays=(s,n)=>{const d=parse(s);d.setDate(d.getDate()+n);return fmt(d)};
+// 日期運算很常用，結果記起來（日期字串種類不多）
+const AD=new Map(),WDC=new Map();
+const addDays=(s,n)=>{const k=s+'|'+n;let v=AD.get(k);if(v===undefined){const d=parse(s);d.setDate(d.getDate()+n);v=fmt(d);if(AD.size>20000)AD.clear();AD.set(k,v)}return v};
 const WD='日一二三四五六';
-const wd=s=>parse(s).getDay();
+const wd=s=>{let v=WDC.get(s);if(v===undefined){v=parse(s).getDay();if(WDC.size>20000)WDC.clear();WDC.set(s,v)}return v};
 const md=s=>{const d=parse(s);return (d.getMonth()+1)+'/'+d.getDate()};
 const mdw=s=>{const d=parse(s);return (d.getMonth()+1)+'月'+d.getDate()+'日'};
 const mdwk=s=>md(s)+'（'+WD[wd(s)]+'）';
@@ -413,12 +415,18 @@ const termEnd=(start,weeks)=>addDays(start,weeks*7-1);
 /* ---------- storage ---------- */
 const KEY='rollbook-test.v3';
 function load(){try{const t=localStorage.getItem(KEY);return t?JSON.parse(t):null}catch(e){return null}}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(typeof CLOUD!=='undefined'&&CLOUD.user)cloudSchedule()}
+function save(){RM.clear();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(typeof CLOUD!=='undefined'&&CLOUD.user)cloudSchedule()}
 let S;
 
 /* ---------- 時段 ---------- */
 const slot=id=>S.slots.find(x=>x.id===id);
-const stu=id=>S.students.find(s=>s.id===id);
+// 查詢用索引：資料筆數或陣列換掉時自動重建；命中時再核對一次欄位，對不上就退回逐筆找
+const IDX={};
+const RM=new Map();// 同一次畫面重畫裡重複用到的統計，只算一次
+const rmemo=(k,f)=>{if(!RM.has(k))RM.set(k,f());return RM.get(k)};
+
+function idxOf(name,arr,keyf){const c=IDX[name];if(c&&c.arr===arr&&c.n===arr.length)return c.m;const m=new Map();for(const x of arr){const k=keyf(x);if(!m.has(k))m.set(k,x)}IDX[name]={arr,n:arr.length,m};return m}
+const stu=id=>{const x=idxOf('stu',S.students,s=>s.id).get(id);return x&&x.id===id?x:S.students.find(s=>s.id===id)};
 const slotText=sl=>sl?`週${WD[sl.wd]} ${sl.start}`:'未排時段';
 const slotFull=sl=>{if(!sl)return '未排時段';const l=(S.levels||[]).find(x=>x.id===sl.level);return `週${WD[sl.wd]} ${sl.start}–${sl.end}${l?' '+l.name:''}${sl.name?' '+sl.name:''}`};
 const isClosed=(d,sid)=>(S.closures||[]).some(c=>c.date===d&&(!c.slotId||c.slotId===sid));
@@ -433,7 +441,7 @@ function sessions(s,from,to){
   return out;
 }
 const regularOn=(date,key)=>isClosed(date,key)?[]:S.students.filter(s=>s.active&&slotOn(s,date)===key&&(slot(key)||{}).wd===wd(date));
-const rec=(sid,date,key)=>S.records.find(r=>r.sid===sid&&r.date===date&&r.key===key);
+const rec=(sid,date,key)=>{const x=idxOf('rec',S.records,r=>r.sid+'|'+r.date+'|'+r.key).get(sid+'|'+date+'|'+key);return x&&x.sid===sid&&x.date===date&&x.key===key?x:x?S.records.find(r=>r.sid===sid&&r.date===date&&r.key===key):undefined};
 const isRegular=(s,r)=>!r.mk&&slotOn(s,r.date)===r.key&&(slot(r.key)||{}).wd===wd(r.date);
 
 /* ---------- 班級類別 ---------- */
@@ -468,7 +476,8 @@ const termById=id=>S.terms.find(t=>t.id===id);
 function nextTerm(t){const ts=termsSorted();const i=ts.findIndex(x=>x.id===t.id);return i>=0?ts[i+1]:null}
 // 下一期的堂數用學生目前的時段計算
 function termLessons(s,t){const sl=slot(curSlot(s));if(!sl)return 0;let n=0;for(let d=t.start;d<=tEnd(t);d=addDays(d,1))if(wd(d)===sl.wd&&!isClosed(d,sl.id))n++;return n}
-function termStats(sid,t){
+function termStats(sid,t){return rmemo('ts|'+sid+'|'+t.id+'|'+t.start+'|'+t.weeks,()=>termStats0(sid,t))}
+function termStats0(sid,t){
   const s=stu(sid),end=tEnd(t),td=today();
   const sch=sessions(s,t.start,end);
   const c={total:sch.length,present:0,absent:0,makeup:0,extra:0,absentDates:[],makeupDates:[]};
@@ -542,7 +551,7 @@ if(!WORKS_ON){const b=document.querySelector('#tabs button[data-tab="works"]');i
 const TITLES={roll:'點名',makeup:'調課',students:'學生',works:'作品',pay:'帳務',stats:'帳務',settings:'設定'};
 // 「帳務」分頁裡切換繳費／統計
 const moneySeg=()=>`<div class="seg wide" role="tablist"><button role="tab" class="${UI.tab==='pay'?'on':''}" onclick="App.go('pay')">繳費</button><button role="tab" class="${UI.tab==='stats'?'on':''}" onclick="App.go('stats')">統計</button></div>`;
-function render(){if(!WORKS_ON&&UI.tab==='works')UI.tab='roll';
+function render(){RM.clear();if(!WORKS_ON&&UI.tab==='works')UI.tab='roll';
   $('#title').textContent=TITLES[UI.tab];$('#studio').textContent=(S.settings.studio?S.settings.studio+' · ':'')+md(today())+' 週'+WD[wd(today())];
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===UI.tab||b.dataset.also===UI.tab));
   const sb=$('#set-btn');if(sb)sb.classList.toggle('on',UI.tab==='settings');
@@ -560,7 +569,7 @@ document.querySelectorAll('#tabs button,#set-btn').forEach(b=>b.onclick=()=>{
   // 帳務：在繳費／統計之間切換時，按底部按鈕留在目前那一頁
   const t=b.dataset.tab;UI.tab=(b.dataset.also&&(UI.tab===t||UI.tab===b.dataset.also))?UI.tab:(t==='pay'&&UI.money)?UI.money:t;render();window.scrollTo(0,0)});
 let tt;function toast(m){if(/^已/.test(m))haptic('success');const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,1800)}
-function sheet(html){$('#sheet-body').innerHTML=html;$('#sheet').hidden=false;$('.sheet-panel').scrollTop=0}
+function sheet(html){RM.clear();$('#sheet-body').innerHTML=html;$('#sheet').hidden=false;$('.sheet-panel').scrollTop=0}
 function closeSheet(){$('#sheet').hidden=true}
 $('#sheet').addEventListener('click',e=>{if(e.target.id==='sheet')closeSheet()});
 function confirmSheet(msg,ok,fn,danger=true){App._c=fn;
@@ -1017,12 +1026,14 @@ function weekAbsentText(){
 }
 /* ---------- 每月到課 ---------- */
 const ymOf=d=>d.slice(0,7);
-function monthStats(ym){
+function monthStats(ym){return rmemo('ms|'+ym,()=>monthStats0(ym))}
+function monthStats0(ym){
   const t=today(),[y,m]=ym.split('-').map(Number),last=new Date(y,m,0).getDate();
   let P=0,A=0,MK=0,E=0,U=0;const lv={},st={};
   const add=(s,k)=>{const o=st[s.id]=st[s.id]||{s,p:0,a:0,mk:0,u:0};o[k]++;const n=(level(s.level)||{}).name||'未分類';const l=lv[n]=lv[n]||{p:0,a:0,mk:0};if(k!=='u')l[k]++};
+  const byDay={};for(const r of S.records)if(r.date.startsWith(ym))(byDay[r.date]=byDay[r.date]||[]).push(r);
   for(let i=1;i<=last;i++){const d=`${ym}-${pad(i)}`;if(d>t)break;
-    for(const r of S.records){if(r.date!==d)continue;const s=stu(r.sid);if(!s)continue;
+    for(const r of byDay[d]||[]){const s=stu(r.sid);if(!s)continue;
       if(r.status==='present'){P++;add(s,'p');if(r.mk||!isRegular(s,r)){MK++;add(s,'mk')}}else{A++;add(s,'a')}}
     if(d<t)for(const sl of daySlots(d)){if(isClosed(d,sl.id))continue;for(const s of regularOn(d,sl.id)){E++;if(!rec(s.id,d,sl.id)){U++;add(s,'u')}}}
   }
@@ -1150,7 +1161,7 @@ function vSettings(){
       :`<p class="muted" style="margin:0"><b>還沒登入雲端，資料只存在這支手機。</b>登入雲端後會每週自動備份。</p>`}
     <p class="muted" style="margin:0">也可以自己下載一份備份檔存在別的地方。換手機時用「還原」貼回去。學生名單檔（.json）也從這裡匯入，不會覆蓋原本的資料。</p>
     <div class="grid2"><button class="btn" onclick="App.exportData()">複製備份文字</button><button class="btn" onclick="App.downloadData()">下載備份檔</button></div>
-    <textarea class="inp" id="backup-box" rows="3" placeholder="貼上備份文字或學生名單後按「還原」" style="font-family:var(--f-num);font-size:12px"></textarea>
+    <textarea class="inp" id="backup-box" rows="3" placeholder="貼上備份文字或學生名單後按「還原」" style="font-family:var(--f-num);font-size:16px"></textarea>
     ${inFrame()?'':`<button class="btn block" onclick="App.seedOpen()">匯入網站上的加密名單</button>`}
     <div class="grid2"><button class="btn" onclick="App.askImport()">還原</button><label class="btn" style="text-align:center">選擇備份檔<input type="file" id="backup-file" accept=".json,application/json" hidden onchange="App.importFile(this)"></label></div>
   </div></div>
