@@ -269,7 +269,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
 .bar.cur i{background:var(--seal)}
 .bar em{font-style:normal;font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums}
 .bar span{font-size:var(--fs-xs);color:var(--ink-2)}
-.wk-nav{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--ink-2)}
+.wk-nav{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--ink-2)}.wk-nav .btn{min-width:40px;min-height:40px;font-size:var(--fs-lg);padding:4px 8px}
 .wk-chart{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:16px 10px 10px;height:170px}
 .wk-day{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;height:100%}
 .wk-day em{font-style:normal;font-size:var(--fs-sm);font-weight:600;height:18px;font-variant-numeric:tabular-nums}
@@ -677,12 +677,29 @@ function stuTerm(sid){
   <div class="grid2" style="margin-top:16px"><button class="btn" onclick="App.openStu('${sid}')">完整資料</button><button class="btn primary" onclick="App.close()">關閉</button></div>`);
 }
 function walkIn(){
-  const here=new Set(rosterOf(UI.date,UI.key).map(o=>o.s.id));
-  const list=S.students.filter(s=>s.active&&!here.has(s.id));
-  list.sort((a,b)=>pendingAbs(b.id).length-pendingAbs(a.id).length);
-  sheet(`<h2>臨時補課 · ${esc(slotText(slot(UI.key)))}</h2><p class="muted">選擇今天來上課的學生，下一步再選是補課、提前上課還是加課。</p>
-  <div class="card">${list.map(s=>{const p=pendingAbs(s.id).length;return `<button class="li" onclick="App.walkInPick('${s.id}')"><div class="main"><div class="t">${esc(s.name)} ${lvTag(s)}</div><div class="s">${esc(slotText(slot(curSlot(s))))}${p?` · <span style="color:var(--amber)">待補 ${p} 堂</span>`:''}</div></div><div class="r">剩 <b class="${balCls(bal(s.id))}">${bal(s.id)}</b> 堂</div></button>`}).join('')||'<div class="empty">沒有其他學生</div>'}</div>`);
+  const here=new Set(rosterOf(UI.date,UI.key).map(o=>o.s.id)),sl=slot(UI.key)||{};
+  const list=S.students.filter(s=>s.active&&!here.has(s.id)).map(s=>{const k=curSlot(s),x=k&&slot(k);return {s,p:pendingAbs(s.id).length,x,ord:x?((x.wd+6)%7)*1e4+ +x.start.replace(':',''):9e5}});
+  // 依類別分組：這個時段的類別排第一，其他照設定裡的順序；組內待補多的在前，再依上課星期時間
+  const lvs=[...S.levels.filter(l=>l.id===sl.level),...S.levels.filter(l=>l.id!==sl.level),{id:'',name:'未分類',tone:-1}];
+  const grp=lvs.map(l=>({l,items:list.filter(o=>l.id?o.s.level===l.id:!level(o.s.level)).sort((a,b)=>(b.p-a.p)||(a.ord-b.ord)||a.s.name.localeCompare(b.s.name,'zh-Hant'))})).filter(g=>g.items.length);
+  const np=list.filter(o=>o.p).length,same=list.filter(o=>o.s.level===sl.level).length;
+  const mode=np?'pend':same?'same':'all';
+  sheet(`<h2>臨時補課 · ${esc(slotText(sl))}</h2><p class="muted">選擇今天來上課的學生，下一步再選是補課、提前上課還是加課。</p>
+  <input class="inp" id="wi-q" type="search" placeholder="搜尋姓名" autocomplete="off" oninput="if(!App._ime)App.wiFilter()" style="margin-top:8px">
+  <div class="seg wide" id="wi-seg" style="margin-top:8px">
+    <button data-m="pend" class="${mode==='pend'?'on':''}" onclick="App.wiFilter('pend')">有待補 ${np}</button>
+    <button data-m="same" class="${mode==='same'?'on':''}" onclick="App.wiFilter('same')">${esc((level(sl.level)||{name:'同類別'}).name)} ${same}</button>
+    <button data-m="all" class="${mode==='all'?'on':''}" onclick="App.wiFilter('all')">全部 ${list.length}</button></div>
+  <div id="wi-list">${grp.map(g=>`<div class="wi-g" data-lv="${g.l.id}"><h3 class="sec-title" style="margin:16px 0 8px">${g.l.id?`<span class="lv lv${g.l.tone%6}">${esc(g.l.name)}</span>`:'未分類'} <span class="muted num wi-n"></span></h3><div class="card">${g.items.map(({s,p,x})=>`<button class="li wi-i" data-lv="${s.level||''}" data-p="${p}" data-n="${esc(s.name)}" onclick="App.walkInPick('${s.id}')">${av(s)}<div class="main"><div class="t">${esc(s.name)}</div><div class="s">${x?esc(slotText(x)):'沒有固定時段'}${p?` · <span style="color:var(--amber)">待補 ${p} 堂</span>`:''}</div></div><div class="r">剩 <b class="${balCls(bal(s.id))}">${bal(s.id)}</b> 堂</div></button>`).join('')}</div></div>`).join('')}</div>
+  <div class="card empty" id="wi-empty" hidden>找不到符合的學生</div>`);
+  UI.wiMode=mode;UI.wiLv=sl.level||'';wiApply();
 }
+// 只切換顯示、不重畫面板：注音組字不會被打斷，捲動位置也不會跳
+function wiApply(){const q=(($('#wi-q')||{}).value||'').trim(),m=q?'all':UI.wiMode;let any=0;
+  document.querySelectorAll('#wi-seg button').forEach(b=>b.classList.toggle('on',b.dataset.m===UI.wiMode));
+  document.querySelectorAll('#wi-list .wi-g').forEach(g=>{let n=0;g.querySelectorAll('.wi-i').forEach(e=>{const ok=(!q||e.dataset.n.includes(q))&&(m==='all'||(m==='pend'&&+e.dataset.p>0)||(m==='same'&&e.dataset.lv===UI.wiLv));e.hidden=!ok;if(ok)n++});
+    g.hidden=!n;g.querySelector('.wi-n').textContent=n+' 人';any+=n});
+  const em=$('#wi-empty');if(em)em.hidden=!!any}
 
 /* ---------- 調課 ---------- */
 function vMakeup(){
@@ -1100,7 +1117,7 @@ function vStats(){
   <tr><td>合計</td><td>${rows.length}</td><td>${pr}</td><td>${ab}</td><td>${pr+ab?Math.round(pr/(pr+ab)*100)+'%':'–'}</td></tr></tbody></table></div>
   <h3 class="sec-title">出缺席</h3>
   <div class="card tbl-wrap"><table class="tbl"><thead><tr><th>學生</th><th>應上</th><th>到</th><th>沒來</th><th>已補</th><th>剩餘</th></tr></thead><tbody>
-  ${rows.map(({s,c,b})=>`<tr><td>${esc(s.name)} ${lvTag(s)}</td><td>${c.total}</td><td>${c.present}</td><td>${c.absent?`<button class="btn sm" style="padding:2px 8px;color:var(--amber)" onclick="App.toggle('${s.id}')">${c.absent} ▾</button>`:'0'}</td><td>${c.makeup}</td><td class="${balCls(b)}">${b}</td></tr>
+  ${rows.map(({s,c,b})=>`<tr><td>${esc(s.name)} ${lvTag(s)}</td><td>${c.total}</td><td>${c.present}</td><td>${c.absent?`<button class="btn sm" style="min-height:32px;padding:4px 12px;color:var(--amber)" onclick="App.toggle('${s.id}')">${c.absent} ▾</button>`:'0'}</td><td>${c.makeup}</td><td class="${balCls(b)}">${b}</td></tr>
   ${UI.open[s.id]&&c.absent?`<tr><td colspan="6" style="padding:0;border-bottom:1px solid var(--line)"><div class="leave-dates">沒來：${c.absentDates.map(mdwk).join('、')}${c.makeupDates.length?`<br>補課：${c.makeupDates.map(mdwk).join('、')}`:''}</div></td></tr>`:''}`).join('')}
   </tbody></table></div>
   <p class="muted" style="margin:0">本期沒來 <b class="num">${ab}</b> 堂，已補 <b class="num">${mk}</b> 堂。沒補完的會留到下一期。</p>
@@ -1750,7 +1767,7 @@ addEventListener('offline',()=>{if(CLOUD.user)setCloud('offline')});
    所以組字中先不搜尋，選完字（compositionend）再搜尋。 */
 document.addEventListener('compositionstart',()=>{App._ime=true},true);
 document.addEventListener('compositionend',e=>{App._ime=false;const t=e.target;
-  if(t&&t.id==='stu-q')setTimeout(()=>App.q(t.value),0);else if(t&&t.id==='wk-q')setTimeout(()=>App.wkQ(t.value),0)},true);
+  if(t&&t.id==='stu-q')setTimeout(()=>App.q(t.value),0);else if(t&&t.id==='wk-q')setTimeout(()=>App.wkQ(t.value),0);else if(t&&t.id==='wi-q')setTimeout(wiApply,0)},true);
 /* ---------- 跨日：App 開著過了午夜 ---------- */
 let DAY=today();
 function dayCheck(){
@@ -2435,7 +2452,7 @@ const worksActions={
 const App=window.App={
   ...cloudActions,
   ...worksActions,
-  close:closeSheet,walkIn,stuTerm,stuForm,slotForm,openStu,payForm,pfKind,pfFill,pfPts,pfAmt,termForm,tfPreview,slotEdit,mkForm,mkSlots,
+  close:closeSheet,walkIn,stuTerm,wiFilter(m){if(m)UI.wiMode=m;wiApply()},stuForm,slotForm,openStu,payForm,pfKind,pfFill,pfPts,pfAmt,termForm,tfPreview,slotEdit,mkForm,mkSlots,
   mkStu(sid){mkStuSheet(sid)},
   go(t){UI.tab=t;if(t==='pay'||t==='stats')UI.money=t;render();window.scrollTo(0,0)},
   closeForm,clScope,lookup,lkSearch,report,_tick:()=>tick(880,.1),
