@@ -1830,7 +1830,8 @@ function wkPickers(s,tid,work,ids){const T=termById(tid),o=wkWorkOpts(s,tid),cur
     ${o.own.length?`<optgroup label="相簿裡的作品">${o.own.map(n=>`<option value="${esc(n)}"${!custom&&n===work?' selected':''}>${esc(n)}</option>`).join('')}</optgroup>`:''}
     <option value="__new"${custom?' selected':''}>＋ 新作品（自己輸入名稱）</option></select></label>
   ${custom?`<input class="inp" id="${ids.title}" value="${esc(work)}" placeholder="輸入作品名稱，例如：書本設計" oninput="${ids.onTitle}(this.value)">`:''}`}
-const albumUrl=()=>{try{return new URL('album.html',location.href).href.split('?')[0]}catch(e){return 'album.html'}};
+// 家長頁網址：一律用 App 所在資料夾 + album.html。網址少了結尾的「/」（例如 …/rollbook-test）時，舊寫法會變成網站根目錄的 album.html → 404
+const albumUrl=()=>{try{const u=new URL(location.href);let p=u.pathname;if(!p.endsWith('/'))p=/\.[a-z0-9]+$/i.test(p)?p.replace(/[^/]*$/,''):p+'/';return u.origin+p+'album.html'}catch(e){return 'album.html'}};
 
 /* 影像處理 */
 function fileToCanvas(file,max=1600){return new Promise((ok,no)=>{const u=URL.createObjectURL(file),im=new Image();
@@ -2445,7 +2446,7 @@ const worksActions={
     App._wkMsg=`【${s.name} 的作品相簿】\n網址：${url}\n密碼：${s.album.code}\n打開網址、輸入密碼，就能看到孩子的作品和繪畫過程。密碼請不要轉給別人。`;
     sheet(`<h2>${esc(s.name)} 的家長密碼</h2><div class="stack">
     <div class="wk-code num">${esc(s.album.code)}</div>
-    <p class="muted" style="margin:0">家長頁：<span class="num" style="word-break:break-all">${esc(url)}</span></p>
+    <p class="muted" style="margin:0">家長頁：<a class="num" style="word-break:break-all" href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></p>
     <button class="btn primary block" onclick="App.wkCopy()">複製給家長的訊息</button>
     <textarea class="inp" id="wk-msg" rows="5" hidden></textarea>
     <p class="muted" style="margin:0">有這組密碼就能看到這本相簿的所有照片，請只給這位學生的家長。</p>
