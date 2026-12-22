@@ -357,7 +357,7 @@ nav.tabs button.on .ic{background:var(--indigo-soft)}
 .grab{width:40px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 12px}
 .sheet h2{font-family:var(--f-display);font-size:var(--fs-xl);margin:0 0 12px}
 @keyframes up{from{transform:translateY(30px);opacity:.6}to{transform:none;opacity:1}}
-.toast{position:fixed;left:50%;bottom:calc(100px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:8px 16px;border-radius:var(--r-full);font-size:var(--fs-sm);z-index:60;white-space:nowrap;box-shadow:var(--sh-2);animation:toast .25s var(--ease)}
+.toast{position:fixed;left:50%;bottom:calc(100px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:8px 16px;border-radius:var(--r-full);font-size:var(--fs-sm);z-index:60;width:max-content;max-width:calc(100vw - 32px);text-align:center;box-shadow:var(--sh-2);animation:toast .25s var(--ease)}
 @keyframes toast{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
 .stamp{position:fixed;inset:0;z-index:80;display:grid;place-items:center;pointer-events:none}
 .stamp span{font-family:var(--f-display);font-size:40px;font-weight:700;color:var(--seal);border:4px solid var(--seal);border-radius:var(--r-lg);padding:10px 22px;background:color-mix(in srgb,var(--card) 80%,transparent);letter-spacing:.12em;animation:stamp 1.15s cubic-bezier(.2,.9,.25,1) forwards}
@@ -457,6 +457,9 @@ const slotCut=id=>{const td=today();return S.records.some(r=>r.key===id&&r.date=
 const slotMks=(id,f)=>S.makeups.filter(m=>m.type!=='credit'&&m.slotId===id&&m.date>=f&&!S.records.some(r=>r.mk===m.id));
 const dropMks=ms=>{const x=new Set(ms);S.makeups=S.makeups.filter(m=>!x.has(m))};
 const mkNote=ms=>ms.length?`<br><b>有 ${ms.length} 堂補課排在這個時段（${[...new Set(ms.map(m=>(stu(m.sid)||{}).name).filter(Boolean))].map(esc).join('、')}），會取消並放回待補課，記得重新安排。</b>`:'';
+
+// 缺課紀錄不再是缺課（改成到、刪掉）：還沒上的補課和折抵取消；已經上過的補課改算加課
+function unlinkAbs(rid){let n=0;S.makeups=S.makeups.filter(m=>{if(m.absId!==rid)return true;if(S.records.some(r=>r.mk===m.id)){m.absId=null;return true}n++;return false});return n}
 
 /* ---------- 班級類別 ---------- */
 const defaultLevels=()=>['塗鴉班','幼兒班','兒童班','進階班'].map((n,i)=>({id:uid(),name:n,tone:i}));
@@ -584,9 +587,14 @@ document.querySelectorAll('#tabs button,#set-btn').forEach(b=>b.onclick=()=>{
   // 帳務：在繳費／統計之間切換時，按底部按鈕留在目前那一頁
   const t=b.dataset.tab;UI.tab=(b.dataset.also&&(UI.tab===t||UI.tab===b.dataset.also))?UI.tab:(t==='pay'&&UI.money)?UI.money:t;render();window.scrollTo(0,0)});
 let tt;function toast(m){if(/^已/.test(m))haptic('success');const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,1800)}
-function sheet(html){RM.clear();$('#sheet-body').innerHTML=html;$('#sheet').hidden=false;$('.sheet-panel').scrollTop=0}
+let sheetDirty=false,sheetAsk=0;
+function sheet(html){RM.clear();sheetDirty=false;sheetAsk=0;$('#sheet-body').innerHTML=html;$('#sheet').hidden=false;$('.sheet-panel').scrollTop=0}
 function closeSheet(){$('#sheet').hidden=true}
-$('#sheet').addEventListener('click',e=>{if(e.target.id==='sheet')closeSheet()});
+// 使用者改過欄位才算（搜尋框不算）；用 capture 先記錄，欄位自己的處理若重開視窗會再歸零
+for(const t of ['input','change'])$('#sheet').addEventListener(t,e=>{if(e.target.type!=='search'&&!e.target.dataset.nodirty)sheetDirty=true},true);
+$('#sheet').addEventListener('click',e=>{if(e.target.id!=='sheet')return;
+  if(sheetDirty){const n=Date.now(),d=n-sheetAsk;if(!(d>500&&d<4000)){if(d>=4000)sheetAsk=n;toast('還沒儲存，再點一次背景就會放棄');return}}
+  closeSheet()});
 function confirmSheet(msg,ok,fn,danger=true){App._c=fn;
   sheet(`<h2>確認</h2><p>${msg}</p><div class="grid2"><button class="btn" onclick="App.close()">取消</button><button class="btn ${danger?'danger':'primary'}" onclick="App._c();App.close()">${ok}</button></div>`)}
 
@@ -622,6 +630,16 @@ function isDirty(D,K){
   if(!UI.drafts[sessId(D,K)])return false;const d=draftOf(D,K);
   return rosterOf(D,K).some(o=>{const r=o.m?S.records.find(x=>x.mk===o.m.id):rec(o.s.id,D,K);return (r?r.status:undefined)!==d[o.id]});
 }
+// 還沒按「確認點名」的草稿存在手機，App 被關掉再開還在（只留 7 天內）
+const DR_KEY=KEY+'.draft';
+function draftSave(){try{const o={};for(const k of new Set([...Object.keys(UI.drafts),...Object.keys(UI.walkins)])){const [D,K]=k.split('|'),w=UI.walkins[k]||[];
+    if(!w.length&&!isDirty(D,K))continue;const d=draftOf(D,K);o[k]={d,b:UI.dbase[k].b,w,e:!!UI.editing[k]}}
+  if(Object.keys(o).length)localStorage.setItem(DR_KEY,JSON.stringify(o));else localStorage.removeItem(DR_KEY)}catch(e){}}
+function draftLoad(){try{const o=JSON.parse(localStorage.getItem(DR_KEY)||'{}'),lim=addDays(today(),-7),ds=[];
+  for(const k in o){const [D,K]=k.split('|');if(D<lim||!slot(K))continue;const x=o[k],w=(x.w||[]).filter(m=>stu(m.sid));
+    UI.drafts[k]=x.d;UI.dbase[k]={d:x.d,b:x.b||{}};if(w.length)UI.walkins[k]=w;if(x.e)UI.editing[k]=true;
+    if(w.length||isDirty(D,K))ds.push(D);else{delete UI.drafts[k];delete UI.dbase[k];delete UI.editing[k]}}
+  return [...new Set(ds)].sort()}catch(e){return []}}
 function vRoll(){
   const D=UI.date,isToday=D===today(),ss=daySlots(D);
   if(!ss.find(x=>x.id===UI.key)){const now=new Date(),t=pad(now.getHours())+':'+pad(now.getMinutes());UI.key=(isToday&&ss.find(x=>x.end>t)||ss[0]||{}).id||null}
@@ -642,7 +660,7 @@ function vRoll(){
     // 這堂已經提前上過（之前用「提前上課」先來上了）
     const pre=!o.m&&S.makeups.find(m=>{const r=m.absId&&S.records.find(x=>x.id===m.absId);return r&&r.sid===o.s.id&&r.date===D&&r.key===K&&m.date<D});
     return `<div class="roll-row ${st?'is-'+st:''}"><span class="tap" onclick="App.stuTerm('${o.s.id}')">${av(o.s)}</span><div class="who tap" role="button" tabindex="0" aria-label="看${esc(o.s.name)}這期的出缺席" onclick="App.stuTerm('${o.s.id}')"><div class="nm">${esc(o.s.name)} ${lvTag(o.s)}${o.tag?` <span class="pill ${o.tag==='加課'||o.tag==='已停用'?'plan':'mkp'}">${o.tag}</span>`:''}${pre?' <span class="pill mkp">已提前上</span>':''}</div>
-    <div class="sub">剩 <b class="num ${balCls(b)}">${b}</b> 堂${o.s.plan==='points'?' · 點數制':''}${o.m&&o.m.early?' · 提前上 '+md(o.m.early.date)+' 的課':ab?(ab.date>D?' · 提前上 '+md(ab.date)+' 的課':' · 補 '+md(ab.date)):''}${pre?` · ${md(pre.date)} 已先上過這堂`:''}</div></div>
+    <div class="sub">剩 <b class="num ${balCls(b)}">${b}</b> 堂${o.s.plan==='points'?' · 點數制':''}${o.m&&o.m.early?' · 提前上 '+md(o.m.early.date)+' 的課':ab?(ab.date>D?' · 提前上 '+md(ab.date)+' 的課':' · 補 '+md(ab.date)):''}${pre?` · ${md(pre.date)} 已先上過這堂`:''}${o.draft?` <button class="btn sm" style="margin-left:4px" onclick="event.stopPropagation();App.rmWalk('${o.m.id}')">移除</button>`:''}</div></div>
     <div class="marks"><button class="mk2 yes ${st==='present'?'on':''} ${UI.pop===o.id+'present'&&st==='present'?'pop':''}" ${locked?'disabled':''} onclick="App.mark('${o.id}','present')">到</button>
     <button class="mk2 no ${st==='absent'?'on':''} ${UI.pop===o.id+'absent'&&st==='absent'?'pop':''}" ${locked?'disabled':''} onclick="App.mark('${o.id}','absent')">沒來</button></div></div>`}).join('');
   const chips=ss.map(x=>{const c=rosterOf(D,x.id).length,k=sessId(D,x.id),lv=level(x.level),mark=isClosed(D,x.id)?'<i class="cl-dot">停</i>':S.confirmed[k]?'<i class="ok-dot" aria-label="已確認">✓</i>':isDirty(D,x.id)?'<i class="dirty-dot" aria-label="未確認"></i>':'';
@@ -812,6 +830,7 @@ function mkForm(absId,mkId){
   mkSlots();
 }
 function mkSlots(){
+  if(!$('#mk-date').value){App._mk.slotId=null;$('#mk-slots').innerHTML='<p class="muted" style="margin:0">請選擇補課日期</p>';return}
   const d=$('#mk-date').value,ss=daySlots(d).filter(x=>!isClosed(d,x.id)),o=App._mk;
   if(!ss.find(x=>x.id===o.slotId))o.slotId=(ss[0]||{}).id||null;
   $('#mk-slots').innerHTML=ss.map(x=>{const c=regularOn(d,x.id).length+S.makeups.filter(m=>m.date===d&&m.slotId===x.id&&m.id!==o.mkId).length;const own=regularOn(d,x.id).some(s=>s.id===o.sid);
@@ -868,7 +887,7 @@ function vStuWeek(act){
 }
 const slotOptions=sel=>[...S.levels,{id:'',name:'不分類別'}].map(l=>{const xs=slotsSorted().filter(x=>l.id?x.level===l.id:!level(x.level));
   return xs.length?`<optgroup label="${esc(l.name)}">${xs.map(x=>`<option value="${x.id}" ${x.id===sel?'selected':''}>${esc(slotFull(x))}</option>`).join('')}</optgroup>`:''}).join('');
-function stuForm(id){
+function stuForm(id){App._same=null;
   const s=id?stu(id):{name:'',plan:'term',phone:'',note:'',active:true};
   sheet(`<h2>${id?'編輯學生':'新增學生'}</h2><div class="stack">
   <label class="f">姓名<input id="sf-name" value="${esc(s.name)}" placeholder="例如：王小明"></label>
@@ -877,7 +896,7 @@ function stuForm(id){
   <label class="f">收費方式<select id="sf-plan"><option value="term" ${s.plan==='term'?'selected':''}>整期制</option><option value="points" ${s.plan==='points'?'selected':''}>點數制</option></select></label>
   <label class="f">聯絡電話<input id="sf-phone" type="tel" value="${esc(s.phone)}"></label>
   <label class="f">備註<input id="sf-note" value="${esc(s.note)}"></label>
-  ${id?`<button class="btn block" onclick="App.slotForm('${id}')">調整上課時段</button><label class="check"><input type="checkbox" id="sf-active" ${s.active?'checked':''}> 在學中（取消即停用，不出現在點名表）</label>`:''}
+  ${id?`<button class="btn block" onclick="App.saveStu('${id}',true)">調整上課時段</button><label class="check"><input type="checkbox" id="sf-active" ${s.active?'checked':''}> 在學中（取消即停用，不出現在點名表）</label>`:''}
   <button class="btn primary block" onclick="App.saveStu('${id||''}')">儲存</button>
   ${id?`<button class="btn danger block" onclick="App.askDelStu('${id}')">刪除學生與所有紀錄</button>`:''}</div>`);
   if(!id)App.sfLv();
@@ -976,7 +995,7 @@ function payForm(sid,pid,opt){
   App._pfNew=!p;App._dup=null;pfFill(!p);
 }
 function pfKind(k){$('#pf-kind').dataset.v=k;[...$('#pf-kind').children].forEach((b,i)=>b.classList.toggle('on',(i===0)===(k==='term')));
-  $('#pf-term-w').hidden=k!=='term';$('#pf-pts').hidden=k!=='points';$('#pf-adj-w').hidden=k!=='term'||!App._pfNew;pfFill(true)}
+  $('#pf-term-w').hidden=k!=='term';$('#pf-pts').hidden=k!=='points';$('#pf-adj-w').hidden=k!=='term'||!App._pfNew;if(App._pfNew)for(const i of ['lessons','amount','note'])$('#pf-'+i).value='';pfFill(true)}
 function pfFill(set,refill){
   if(set&&App._dup){App._dup=null;$('#pf-dup').hidden=true;$('#pf-save').textContent='儲存'}
   const s=stu($('#pf-sid').value),k=$('#pf-kind').dataset.v,h=$('#pf-hint'),cr=$('#pf-credit');h.hidden=false;
@@ -1230,7 +1249,7 @@ function termForm(id){
   tfPreview();
 }
 function tfPreview(){
-  const st=$('#tf-start').value,w=+$('#tf-weeks').value||0;if(!st||!w){$('#tf-hint').textContent='請填開始日期與週數';return}
+  const st=$('#tf-start').value,w=+$('#tf-weeks').value||0;if(w>52){$('#tf-hint').textContent='週數最多 52 週';return}if(!st||!w){$('#tf-hint').textContent='請填開始日期與週數';return}
   const end=termEnd(st,w);const cnt={};for(let d=st;d<=end;d=addDays(d,1))if(!(S.closures||[]).some(c=>c.date===d&&!c.slotId))cnt[wd(d)]=(cnt[wd(d)]||0)+1;
   const ncl=(S.closures||[]).filter(c=>c.date>=st&&c.date<=end).length;
   const ws=[...new Set(slotsSorted().map(x=>x.wd))].sort((a,b)=>((a+6)%7)-((b+6)%7));
@@ -1417,7 +1436,7 @@ function seedSheet(){
 /* ---------- 學生查詢 ---------- */
 function lookup(){
   sheet(`<h2>學生查詢</h2><div class="stack">
-  <input class="inp" id="lk-q" placeholder="輸入姓名或電話末幾碼" autocomplete="off" oninput="App.lkSearch(this.value)">
+  <input class="inp" id="lk-q" placeholder="輸入姓名或電話末幾碼" autocomplete="off" data-nodirty="1" oninput="App.lkSearch(this.value)">
   <div id="lk-res"></div></div>`);
   setTimeout(()=>{const i=$('#lk-q');i&&i.focus&&i.focus()},50);lkSearch('');
 }
@@ -1714,6 +1733,7 @@ function applyRemote(){
   for(const [k,r] of Object.entries(CLOUD.remote)){
     const b=base[k]||{rev:0,hash:''},lh=hashStr(parts[k]??'[]'),rh=hashStr(r.json);
     if(r.rev<=b.rev)continue;
+    if(CLOUD.fly===k){CLOUD.wait=true;continue}// 這一段正在上傳：等上傳回來再處理，不然「改了又改回去」會被自己剛送出的舊版蓋掉
     if(lh===rh){base[k]={rev:r.rev,hash:rh};CB[k]=r.json;continue}
     if(lh===b.hash){parts[k]=r.json;base[k]={rev:r.rev,hash:rh};CB[k]=r.json;changed=true}
     else dirty=true;
@@ -1734,7 +1754,7 @@ async function cloudPush(force){
     for(const k of new Set([...Object.keys(parts),...Object.keys(base)])){
       const json=splitParts(S)[k]??dflt(k),h=hashStr(json),b=base[k]||{rev:0,hash:''};
       if(h===b.hash&&!force)continue;
-      const ref=partsCol().doc(k);
+      const ref=partsCol().doc(k);CLOUD.fly=k;
       const res=await CLOUD.db.runTransaction(async tx=>{
         const snap=await tx.get(ref),rd=snap.exists?snap.data():null,rrev=rd?rd.rev:0;
         let out=json;
@@ -1743,6 +1763,7 @@ async function cloudPush(force){
         tx.set(ref,{json:out,rev:rrev+1,device:CM.device,updatedAt:fv.serverTimestamp()});
         return {rev:rrev+1,json:out};
       });
+      CLOUD.fly=null;
       if(!base[k]||base[k].rev<=res.rev){base[k]={rev:res.rev,hash:hashStr(res.json)};CB[k]=res.json}
       // 等雲端回應時老師可能又存了東西：用「送出時的內容」當基準合併，不能直接拿雲端結果蓋掉
       const now=splitParts(S),cur=now[k]??dflt(k);if(cur!==json)CLOUD.again=true;
@@ -1752,7 +1773,7 @@ async function cloudPush(force){
     if(merged)render();
     CM.lastSync=Date.now();cmSave();setCloud('ok');
   }catch(e){setCloud(navigator.onLine?'error':'offline',errMsg(e));setTimeout(()=>cloudSchedule(0),30000)}
-  finally{CLOUD.busy=false;if(CLOUD.again){CLOUD.again=false;cloudSchedule(200)}}
+  finally{CLOUD.busy=false;CLOUD.fly=null;if(CLOUD.wait){CLOUD.wait=false;applyRemote()}if(CLOUD.again){CLOUD.again=false;cloudSchedule(200)}}
 }
 function errMsg(e){const c=(e&&e.code)||'';return ({
   'auth/invalid-credential':'帳號或密碼錯誤','auth/wrong-password':'帳號或密碼錯誤','auth/user-not-found':'沒有這個帳號，請先按「建立帳號」',
@@ -2661,17 +2682,19 @@ const App=window.App={
   waToggle(){UI.waOpen=UI.waOpen===false;render()},
   waCopy(){copyText(weekAbsentText(),$('#wa-text'))},
   toggle(id){UI.open[id]=!UI.open[id];render()},
-  mark(id,k){const dr=draftOf(UI.date,UI.key);dr[id]=dr[id]===k?undefined:k;UI.pop=dr[id]?id+k:null;if(dr[id])tick(k==='present'?880:520);render();UI.pop=null},
-  allPresent(){const dr=draftOf(UI.date,UI.key);let n=0;rosterOf(UI.date,UI.key).forEach(o=>{if(!dr[o.id]){dr[o.id]='present';n++}});render();toast(`${n} 位標為到，請按確認點名`)},
-  confirmRoll(){const dr=draftOf(UI.date,UI.key),ros=rosterOf(UI.date,UI.key),none=ros.filter(o=>!dr[o.id]);
+  mark(id,k){const dr=draftOf(UI.date,UI.key);dr[id]=dr[id]===k?undefined:k;UI.pop=dr[id]?id+k:null;if(dr[id])tick(k==='present'?880:520);draftSave();render();UI.pop=null},
+  allPresent(){const dr=draftOf(UI.date,UI.key);let n=0;rosterOf(UI.date,UI.key).forEach(o=>{if(!dr[o.id]){dr[o.id]='present';n++}});draftSave();render();toast(`${n} 位標為到，請按確認點名`)},
+  confirmRoll(ok){const dr=draftOf(UI.date,UI.key),ros=rosterOf(UI.date,UI.key),none=ros.filter(o=>!dr[o.id]);
+    if(!ok&&UI.date>today()&&ros.some(o=>dr[o.id]==='present')){sheet(`<h2>${mdwk(UI.date)} 還沒到</h2><p>現在確認會先扣堂數。是不是選錯日期了？</p><div class="stack">
+      <button class="btn primary block" onclick="App.close()">返回檢查日期</button><button class="btn block" onclick="App.close();App.confirmRoll(true)">日期沒錯，繼續</button></div>`);return}
     if(!none.length)return App._confirm(false);
     sheet(`<h2>還有 ${none.length} 位未點名</h2><p class="muted">${none.map(o=>esc(o.s.name)).join('、')}</p><div class="stack">
     <button class="btn primary block" onclick="App._confirm(true)">其餘標「到」並確認</button>
     <button class="btn block" onclick="App._confirm(false)">只存已點的，這幾位先不記</button>
     <button class="btn block" onclick="App.close()">返回繼續點名</button></div>`)},
-  _confirm(fill){const D=UI.date,K=UI.key,k=sessId(D,K),dr=draftOf(D,K);let p=0,a=0;
+  _confirm(fill){const D=UI.date,K=UI.key,k=sessId(D,K),dr=draftOf(D,K);let p=0,a=0,un=0;
     for(const o of rosterOf(D,K)){let st=dr[o.id];if(!st&&fill)st='present';const r=savedRec(o);
-      if(!st){if(r)S.records=S.records.filter(x=>x!==r);continue}
+      if(!st){if(r){S.records=S.records.filter(x=>x!==r);un+=unlinkAbs(r.id)}continue}
       if(o.draft){   // 確認時才真正建立補課／加課
         if(o.m.moveFrom){const old=o.m.moveFrom;if(!S.records.some(x=>x.mk===old))S.makeups=S.makeups.filter(x=>x.id!==old);delete o.m.moveFrom}
         if(o.m.early){const e=o.m.early;let fr=rec(o.s.id,e.date,e.key);
@@ -2679,10 +2702,12 @@ const App=window.App={
           if(fr.status==='absent'&&!S.makeups.some(m=>m.absId===fr.id))o.m.absId=fr.id;delete o.m.early}
         else if(o.m.absId&&!pendingAbs(o.s.id).some(x=>x.id===o.m.absId))o.m.absId=(pendingAbs(o.s.id)[0]||{}).id||null;
         S.makeups.push(o.m)}
-      if(r)r.status=st;else S.records.push({id:uid(),sid:o.s.id,date:D,key:K,status:st,...(o.m?{mk:o.m.id}:{})});
+      if(r){if(r.status==='absent'&&st==='present')un+=unlinkAbs(r.id);r.status=st}else S.records.push({id:uid(),sid:o.s.id,date:D,key:K,status:st,...(o.m?{mk:o.m.id}:{})});
       if(st==='present')p++;else a++}
-    S.confirmed[k]={at:Date.now()};delete UI.drafts[k];delete UI.editing[k];delete UI.walkins[k];save();closeSheet();render();haptic('success');tick(660,.14);setTimeout(()=>tick(990,.12),110);stamp('已點名');
-    toast(`已確認：到 ${p} 位${a?`、沒來 ${a} 位（已加入待補課）`:''}`)},
+    S.confirmed[k]={at:Date.now()};delete UI.drafts[k];delete UI.editing[k];delete UI.walkins[k];save();draftSave();closeSheet();render();haptic('success');tick(660,.14);setTimeout(()=>tick(990,.12),110);stamp('已點名');
+    toast(`已確認：到 ${p} 位${a?`、沒來 ${a} 位（已加入待補課）`:''}${un?`，取消 ${un} 筆原本的補課／折抵`:''}`)},
+  // 臨時補課／加課還沒確認前可以移除（加錯人）
+  rmWalk(mid){const k=sessId(UI.date,UI.key);UI.walkins[k]=(UI.walkins[k]||[]).filter(m=>m.id!==mid);if(!UI.walkins[k].length)delete UI.walkins[k];delete draftOf(UI.date,UI.key)['m:'+mid];draftSave();render()},
   unlock(){UI.editing[sessId(UI.date,UI.key)]=true;render()},
   // 臨時來上課：補以前沒來的課／提前上之後會請假的課／加課
   walkInPick(sid){const s=stu(sid),D=UI.date,drafts=Object.values(UI.walkins).flat().filter(x=>x.sid===sid);
@@ -2703,7 +2728,7 @@ const App=window.App={
     if(mode==='move'){const o=S.makeups.find(x=>x.id===val);if(!o)return;m.absId=o.absId||null;m.moveFrom=o.id}
     if(mode==='early'){const [d,key]=val.split('|');m.early={date:d,key}}
     const dr=draftOf(UI.date,UI.key);(UI.walkins[k]=UI.walkins[k]||[]).push(m);
-    dr['m:'+m.id]='present';closeSheet();render();const ab=m.absId&&S.records.find(r=>r.id===m.absId);
+    dr['m:'+m.id]='present';draftSave();closeSheet();render();const ab=m.absId&&S.records.find(r=>r.id===m.absId);
     toast(`${stu(sid).name} ${mode==='move'?'原本排好的補課改到今天':mode==='early'?'提前上 '+md(m.early.date)+' 的課':ab?'補 '+md(ab.date)+' 的課':'加課'}，按確認點名存檔`)},
   mkPick(d,id){$('#mk-date').value=d;App._mk.slotId=id;mkSlots()},
   mkSel(id){App._mk.slotId=id;mkSlots()},
@@ -2715,17 +2740,33 @@ const App=window.App={
   // 從學生的待補清單排課：還有待補就回到他的清單，連續排比較快
   mkDone(sid){if(UI.tab==='makeup'&&pendingAbs().some(r=>r.sid===sid))mkStuSheet(sid);else closeSheet()},
   delMk(id){S.makeups=S.makeups.filter(m=>m.id!==id);S.records=S.records.filter(r=>r.mk!==id);save();closeSheet();render();toast('已取消補課，放回待補課')},
-  saveStu(id){const name=$('#sf-name').value.trim();if(!name){toast('請輸入姓名');return}
+  saveStu(id,next){const name=$('#sf-name').value.trim();if(!name){toast('請輸入姓名');return}
+    if(!id&&S.students.some(x=>x.active&&x.name===name)&&!(App._same&&App._same.name===name&&Date.now()-App._same.at>800)){if(!App._same||App._same.name!==name)App._same={name,at:Date.now()};toast(`同名：已經有一位「${name}」。真的是不同人，請再按一次儲存`);return}
+    App._same=null;
     const d={name,level:$('#sf-level').value,plan:$('#sf-plan').value,phone:$('#sf-phone').value.trim(),note:$('#sf-note').value.trim()};
     if(id)Object.assign(stu(id),d,{active:$('#sf-active').checked});
     else{const sl=$('#sf-slot').value;if(!sl){toast('請先到設定新增上課時段');return}S.students.push({id:uid(),active:true,...d,slotHist:[{from:$('#sf-from').value||today(),slotId:sl}]})}
-    save();closeSheet();render();toast(id?'已更新':'已新增 '+name)},
-  saveSlot(id){const s=stu(id),sl=$('#sl-slot').value,from=$('#sl-from').value||today();
-    s.slotHist=(s.slotHist||[]).filter(h=>h.from!==from);s.slotHist.push({from,slotId:sl});
+    save();if(next){render();slotForm(id);return}closeSheet();render();toast(id?'已更新':'已新增 '+name)},
+  _ssGo(mode){const o=App._ss;App.saveSlot(o.id,mode,o)},
+  saveSlot(id,mode,o){const s=stu(id),sl=o?o.sl:$('#sl-slot').value,from=o?o.from:$('#sl-from').value||today();
+    if(!sl){toast('請先到設定新增上課時段');return}
+    const later=(s.slotHist||[]).filter(h=>h.from>from).sort((a,b)=>a.from.localeCompare(b.from)),to=later.length?later[0].from:'9999';
+    const hit=S.records.filter(r=>r.sid===id&&!r.mk&&r.date>=from&&r.date<to&&r.key!==sl&&isRegular(s,r)).length;
+    if((later.length||hit)&&!mode){App._ss={id,sl,from};
+      sheet(`<h2>確認調整時段</h2><div class="stack"><p style="margin:0">${esc(s.name)} 從 ${mdwk(from)} 起改到 <b>${esc(slotText(slot(sl)))}</b>。</p>
+      ${later.length?`<div class="hint">之後已經有調整紀錄：${later.map(h=>`${md(h.from)} 起 ${esc(slotText(slot(h.slotId)))}`).join('、')}。</div>`:''}
+      ${hit?`<div class="hint">${md(from)} 之後已經有 <b>${hit}</b> 堂點過名，會變成「加課」。通常從今天起改就好。</div>`:''}
+      ${later.length?`<button class="btn primary block" onclick="App._ssGo('all')">之後都改成這個時段</button><button class="btn block" onclick="App._ssGo('part')">只改到 ${md(addDays(to,-1))}，後面照舊</button>`:`<button class="btn primary block" onclick="App._ssGo('part')">確定從 ${md(from)} 起改</button>`}
+      <button class="btn block" onclick="App.slotForm('${id}')">返回</button></div>`);return}
+    s.slotHist=(s.slotHist||[]).filter(h=>h.from!==from&&!(mode==='all'&&h.from>from));s.slotHist.push({from,slotId:sl});
     save();render();slotForm(id);toast(`${md(from)} 起改到 ${slotText(slot(sl))}`)},
-  delHist(id,from){const s=stu(id);s.slotHist=s.slotHist.filter(h=>h.from!==from);save();render();slotForm(id)},
+  delHist(id,from){const s=stu(id),h=s.slotHist.find(x=>x.from===from);if(!h)return;
+    confirmSheet(`刪除「${from} 起 ${esc(slotText(slot(h.slotId)))}」這筆時段紀錄？${from<=today()?'<br><b>這段期間的點名會變成加課，應上堂數也會重算。</b>如果只是要換時段，請直接用「儲存調整」。':''}`,'刪除',()=>{
+      const x=stu(id);x.slotHist=x.slotHist.filter(y=>y.from!==from);save();render();setTimeout(()=>slotForm(id),0)})},
   askDelStu(id){confirmSheet(`刪除「${esc(stu(id).name)}」以及他所有的上課、補課與繳費紀錄？這個動作無法復原。`,'刪除',()=>{S.students=S.students.filter(s=>s.id!==id);S.records=S.records.filter(r=>r.sid!==id);S.purchases=S.purchases.filter(p=>p.sid!==id);S.makeups=S.makeups.filter(m=>m.sid!==id);save();render();toast('已刪除')})},
-  delRec(rid,sid){const r=S.records.find(x=>x.id===rid);S.records=S.records.filter(x=>x.id!==rid);if(r&&r.mk)S.makeups=S.makeups.filter(m=>m.id!==r.mk);save();openStu(sid);render()},
+  delRec(rid,sid){const r=S.records.find(x=>x.id===rid);if(!r)return;const lk=S.makeups.filter(m=>m.absId===rid&&!S.records.some(x=>x.mk===m.id)).length;
+    confirmSheet(`刪除 ${esc(stu(sid).name)} ${mdwk(r.date)} 的「${r.status==='present'?'到':'沒來'}」紀錄？${r.status==='present'?'會加回 1 堂。':''}${lk?`<br><b>連到這堂的 ${lk} 筆補課／折抵也會取消。</b>`:''}`,'刪除',()=>{
+      S.records=S.records.filter(x=>x.id!==rid);if(r.mk)S.makeups=S.makeups.filter(m=>m.id!==r.mk);unlinkAbs(rid);save();render();setTimeout(()=>openStu(sid),0)})},
   savePay(pid){const raw=$('#pf-lessons').value;if(raw===''||+raw<0){toast('請輸入堂數');return}
     const k=$('#pf-kind').dataset.v,paid=$('#pf-paid').checked,date=$('#pf-date').value||today();
     const d={sid:$('#pf-sid').value,kind:k,termId:k==='term'?$('#pf-term').value:null,lessons:+raw,amount:+$('#pf-amount').value||0,date,paid,method:$('#pf-method').value,note:$('#pf-note').value.trim()};
@@ -2763,6 +2804,9 @@ const App=window.App={
       save();render();toast('已刪除時段')})},
   saveTerm(id){const d={name:$('#tf-name').value.trim(),start:$('#tf-start').value,weeks:Math.max(1,Math.round(+$('#tf-weeks').value||0)),price:+$('#tf-price').value||0};
     if(!d.name||!d.start||!+$('#tf-weeks').value){toast('請填寫名稱、開始日期與週數');return}
+    if(d.weeks>52){toast('週數最多 52 週，請檢查有沒有多打');return}
+    const old=id&&termById(id),ov=(!old||old.start!==d.start||+old.weeks!==d.weeks)&&S.terms.find(t=>t.id!==id&&t.start<=termEnd(d.start,d.weeks)&&d.start<=tEnd(t));
+    if(ov){toast(`日期和「${ov.name}」（${md(ov.start)}–${md(tEnd(ov))}）重疊了`);return}
     if(id)Object.assign(termById(id),d);else S.terms.push({id:uid(),...d});save();closeSheet();render();toast('已儲存期別')},
   askDelTerm(id){confirmSheet('刪除這一期？繳費紀錄會保留，但不再對應到期別。','刪除',()=>{S.terms=S.terms.filter(t=>t.id!==id);S.purchases.forEach(p=>{if(p.termId===id)p.termId=null});save();render()})},
   set(k,v){S.settings[k]=v;save();render();toast('已儲存')},
@@ -2781,7 +2825,7 @@ const App=window.App={
     try{await autoBackup(true);toast('已備份到雲端');App.bkOpen()}catch(e){if(b){b.disabled=false;b.textContent='現在備份一份'}toast('備份失敗：'+errMsg(e))}},
   async bkRestore(id){sheet(`<h2>讀取備份中…</h2>`);
     try{const t=await bkRead(id);App._import(t)}catch(e){closeSheet();toast('讀不到這份備份：'+errMsg(e))}},
-  importFile(inp){const f=inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>App._import(r.result);r.readAsText(f)},
+  importFile(inp){const f=inp.files[0];if(!f)return;inp.value='';const r=new FileReader();r.onload=()=>App._import(r.result);r.readAsText(f)},
   _import(t){let d;try{d=JSON.parse(t)}catch(e){toast('備份格式不正確');return}
     if(d&&d.type==='rollbook-roster')return rosterImport(d);
     if(!d||!Array.isArray(d.students)||!Array.isArray(d.records)||!Array.isArray(d.slots)){toast('這不是點名簿的備份');return}
@@ -2791,7 +2835,9 @@ const App=window.App={
 };
 S=load()||seed();
 normalize();
+const DR0=draftLoad();
 render();
+if(DR0.length)setTimeout(()=>toast(`${DR0.map(md).join('、')} 有還沒確認的點名`),600);
 cloudStart();
 setTimeout(()=>{if(!CLOUD.user)checkSeed(false)},2500);
 // 上次沒傳完的作品照片
