@@ -436,10 +436,12 @@ const slotText=sl=>sl?`週${WD[sl.wd]} ${sl.start}`:'未排時段';
 const slotFull=sl=>{if(!sl)return '未排時段';const l=(S.levels||[]).find(x=>x.id===sl.level);return `週${WD[sl.wd]} ${sl.start}–${sl.end}${l?' '+l.name:''}${sl.name?' '+sl.name:''}`};
 const isClosed=(d,sid)=>(S.closures||[]).some(c=>c.date===d&&(!c.slotId||c.slotId===sid));
 const closureOf=(d,sid)=>(S.closures||[]).find(c=>c.date===d&&(!c.slotId||c.slotId===sid));
-const slotsSorted=()=>S.slots.slice().sort((x,y)=>((x.wd+6)%7)-((y.wd+6)%7)||x.start.localeCompare(y.start));
+// 封存的時段（off = 從哪天起不再上課）：過去的點名和統計照算，但不會出現在選單和之後的課表
+const slotsSorted=()=>sortSlots(S.slots.filter(x=>!x.off));
+const sortSlots=a=>a.slice().sort((x,y)=>((x.wd+6)%7)-((y.wd+6)%7)||x.start.localeCompare(y.start));
 // 學生在某天的固定時段（依調整生效日）
-function slotOn(s,date){let cur=null;for(const h of s.slotHist||[])if(h.from<=date&&(!cur||h.from>=cur.from))cur=h;return cur?cur.slotId:null}
-const curSlot=s=>slotOn(s,today())||((s.slotHist||[]).slice().sort((a,b)=>a.from.localeCompare(b.from)).pop()||{}).slotId;
+function slotOn(s,date){let cur=null;for(const h of s.slotHist||[])if(h.from<=date&&(!cur||h.from>=cur.from))cur=h;if(!cur)return null;const sl=slot(cur.slotId);return sl&&sl.off&&date>=sl.off?null:cur.slotId}
+const curSlot=s=>slotOn(s,today())||((s.slotHist||[]).filter(h=>!(slot(h.slotId)||{}).off).sort((a,b)=>a.from.localeCompare(b.from)).pop()||{}).slotId;
 // 學生在區間內應上的固定課
 function sessions(s,from,to){
   const out=[];for(let d=from;d<=to;d=addDays(d,1)){const id=slotOn(s,d),sl=id&&slot(id);if(sl&&sl.wd===wd(d)&&!isClosed(d,id))out.push({date:d,key:id})}
@@ -448,6 +450,13 @@ function sessions(s,from,to){
 const regularOn=(date,key)=>isClosed(date,key)?[]:S.students.filter(s=>s.active&&slotOn(s,date)===key&&(slot(key)||{}).wd===wd(date));
 const rec=(sid,date,key)=>{const x=idxOf('rec',S.records,r=>r.sid+'|'+r.date+'|'+r.key).get(sid+'|'+date+'|'+key);return x&&x.sid===sid&&x.date===date&&x.key===key?x:x?S.records.find(r=>r.sid===sid&&r.date===date&&r.key===key):undefined};
 const isRegular=(s,r)=>!r.mk&&slotOn(s,r.date)===r.key&&(slot(r.key)||{}).wd===wd(r.date);
+
+// 時段刪除／改星期的生效日：今天已經點過名就從明天起
+const slotCut=id=>{const td=today();return S.records.some(r=>r.key===id&&r.date===td)?addDays(td,1):td};
+// 生效日之後、還沒上的補課：時段沒了就要取消，放回待補
+const slotMks=(id,f)=>S.makeups.filter(m=>m.type!=='credit'&&m.slotId===id&&m.date>=f&&!S.records.some(r=>r.mk===m.id));
+const dropMks=ms=>{const x=new Set(ms);S.makeups=S.makeups.filter(m=>!x.has(m))};
+const mkNote=ms=>ms.length?`<br><b>有 ${ms.length} 堂補課排在這個時段（${[...new Set(ms.map(m=>(stu(m.sid)||{}).name).filter(Boolean))].map(esc).join('、')}），會取消並放回待補課，記得重新安排。</b>`:'';
 
 /* ---------- 班級類別 ---------- */
 const defaultLevels=()=>['塗鴉班','幼兒班','兒童班','進階班'].map((n,i)=>({id:uid(),name:n,tone:i}));
@@ -550,7 +559,7 @@ function seed(){
 }
 
 /* ---------- UI ---------- */
-const UI={sv:'week',swd:null,sslot:null,mv:'week',mwd:null,mslot:null,walkins:{},month:null,mOnly:true,week:0,tab:'roll',date:today(),key:null,q:'',lv:'all',payFilter:'all',termId:null,open:{},drafts:{},editing:{}};
+const UI={sv:'week',swd:null,sslot:null,mv:'week',mwd:null,mslot:null,walkins:{},month:null,mOnly:true,week:0,tab:'roll',date:today(),key:null,q:'',lv:'all',payFilter:'all',termId:null,open:{},drafts:{},dbase:{},editing:{}};
 // 作品（拍照）功能開關：正式版在 index.html 設 window.HIDE_WORKS=true 先不開放
 const WORKS_ON=!window.HIDE_WORKS;
 if(!WORKS_ON){const b=document.querySelector('#tabs button[data-tab="works"]');if(b)b.remove()}
@@ -586,7 +595,7 @@ function topicOf(D,K){const T=termAt(D),sl=slot(K);if(!T||!T.topics||!sl||!T.top
   const w=Math.floor((parse(D)-parse(T.start))/6048e5);const t=T.topics[sl.level][w];return t?{w:w+1,t,T}:null}
 
 /* ---------- 點名 ---------- */
-const daySlots=d=>slotsSorted().filter(x=>x.wd===wd(d));
+const daySlots=d=>sortSlots(S.slots.filter(x=>x.wd===wd(d)&&!(x.off&&d>=x.off)));
 const sessId=(d,k)=>d+'|'+k;
 // 一個時段的點名名單：固定學生 + 補課/加課
 function rosterOf(D,K){
@@ -603,11 +612,14 @@ function rosterOf(D,K){
 const savedRec=o=>o.m?S.records.find(x=>x.mk===o.m.id):rec(o.s.id,UI.date,UI.key);
 function draftOf(D,K){
   const k=sessId(D,K);
-  if(!UI.drafts[k]){const d={};for(const o of rosterOf(D,K)){const r=o.m?S.records.find(x=>x.mk===o.m.id):rec(o.s.id,D,K);if(r)d[o.id]=r.status}UI.drafts[k]=d}
-  return UI.drafts[k];
+  // base = 上次看到的存檔狀態。存檔被別台或別的頁面改過時，自己沒動過的那幾位跟著更新，動過的保留
+  const d=UI.drafts[k]||(UI.drafts[k]={}),b=UI.dbase[k]&&UI.dbase[k].d===d?UI.dbase[k].b:(UI.dbase[k]={d,b:{}}).b;
+  for(const o of rosterOf(D,K)){if(o.draft)continue;const r=o.m?S.records.find(x=>x.mk===o.m.id):rec(o.s.id,D,K),c=r?r.status:undefined;
+    if(c!==b[o.id]){if(d[o.id]===b[o.id])d[o.id]=c;b[o.id]=c}}
+  return d;
 }
 function isDirty(D,K){
-  const d=UI.drafts[sessId(D,K)];if(!d)return false;
+  if(!UI.drafts[sessId(D,K)])return false;const d=draftOf(D,K);
   return rosterOf(D,K).some(o=>{const r=o.m?S.records.find(x=>x.mk===o.m.id):rec(o.s.id,D,K);return (r?r.status:undefined)!==d[o.id]});
 }
 function vRoll(){
@@ -744,7 +756,7 @@ function vMkWeek(pend,up){
   const days=[1,2,3,4,5,6,0].filter(d=>slots.some(x=>x.wd===d));
   const cnt=d=>{let a=0,b=0;for(const x of slots)if(x.wd===d){a+=new Set((miss[x.id]||[]).map(r=>r.sid)).size;b+=(come[x.id]||[]).length}return [a,b]};
   // 時段被刪掉或沒排星期的
-  const orphanMiss=pend.filter(r=>{const x=slot(r.key);return !x||x.wd==null||x.wd===''}),orphanCome=up.filter(m=>{const x=slot(m.slotId);return !x||x.wd==null||x.wd===''});
+  const orphanMiss=pend.filter(r=>{const x=slot(r.key);return !x||x.off||x.wd==null||x.wd===''}),orphanCome=up.filter(m=>{const x=slot(m.slotId);return !x||x.off||x.wd==null||x.wd===''});
   const todayWd=parse(today()).getDay(),extra=orphanMiss.length+orphanCome.length;
   if(UI.mwd===null||(UI.mwd!=='x'&&!days.includes(UI.mwd))){const busy=days.filter(d=>cnt(d)[0]+cnt(d)[1]);UI.mwd=busy.includes(todayWd)?todayWd:(busy[0]??(days.includes(todayWd)?todayWd:(days[0]??'x')))}
   const tabs=`<div class="wk-days">${days.map(d=>{const [a,b]=cnt(d);return `<button class="${UI.mwd===d?'on':''}${d===todayWd?' today':''}" onclick="App.mwd(${d})"><b>${WD[d]}</b><small class="num">${a?`<span class="mk-miss">待補 ${a}</span>`:b?`補課 ${b}`:'—'}</small></button>`}).join('')}${extra?`<button class="${UI.mwd==='x'?'on':''}" onclick="App.mwd('x')"><b>其他</b><small class="num">${extra}</small></button>`:''}</div>`;
@@ -898,7 +910,7 @@ function openStu(id){
   <div class="kpis"><div class="kpi"><span>已購</span><b>${bought} 堂</b></div><div class="kpi"><span>已上</span><b>${bought-b} 堂</b></div><div class="kpi"><span>剩餘</span><b class="${balCls(b)}">${b} 堂</b></div></div>
   ${ts?`<p class="muted">${esc(cur.name)}：應上 ${ts.total} · 到 ${ts.present} · 沒來 ${ts.absent} · 已補 ${ts.makeup}</p>`:''}
   ${pend.length?`<div class="hint">待補 <b>${pend.length}</b> 堂：${pend.map(r=>mdwk(r.date)).join('、')} <button class="btn sm" style="margin-left:6px" onclick="App.mkForm('${pend[0].id}')">安排補課</button></div>`:''}
-  ${mks.length?`<p class="muted">已排補課：${mks.map(m=>mdwk(m.date)+' '+slot(m.slotId).start).join('、')}</p>`:''}
+  ${mks.length?`<p class="muted">已排補課：${mks.map(m=>mdwk(m.date)+' '+(slot(m.slotId)||{start:''}).start).join('、')}</p>`:''}
   <div class="grid2" style="margin-top:10px"><button class="btn primary" onclick="App.payForm('${id}')">＋ 購買堂數</button><button class="btn" onclick="App.slotForm('${id}')">調整時段</button></div>
   <h3 class="sec-title" style="margin-top:16px">繳費紀錄</h3>
   <div class="card" style="margin-top:8px">${ps.length?ps.map(p=>payRow(p,false)).join(''):'<div class="empty">尚無繳費紀錄</div>'}</div>
@@ -958,13 +970,15 @@ function payForm(sid,pid,opt){
   <label class="f">付款方式<select id="pf-method">${['現金','轉帳','LINE Pay','其他'].map(m=>`<option ${p&&p.method===m?'selected':''}>${m}</option>`).join('')}</select></label></div>
   <label class="f">備註<input id="pf-note" value="${esc(p?p.note:'')}"></label>
   <label class="check"><input type="checkbox" id="pf-paid" ${p?(p.paid?'checked':''):(opt.unpaid?'':'checked')}> 已收款</label>
-  <button class="btn primary block" onclick="App.savePay('${pid||''}')">儲存</button>
+  <div class="hint" id="pf-dup" hidden></div>
+  <button class="btn primary block" id="pf-save" onclick="App.savePay('${pid||''}')">儲存</button>
   ${p?`<button class="btn danger block" onclick="App.askDelPay('${pid}')">刪除這筆</button>`:''}</div>`);
-  App._pfNew=!p;pfFill(!p);
+  App._pfNew=!p;App._dup=null;pfFill(!p);
 }
 function pfKind(k){$('#pf-kind').dataset.v=k;[...$('#pf-kind').children].forEach((b,i)=>b.classList.toggle('on',(i===0)===(k==='term')));
   $('#pf-term-w').hidden=k!=='term';$('#pf-pts').hidden=k!=='points';$('#pf-adj-w').hidden=k!=='term'||!App._pfNew;pfFill(true)}
 function pfFill(set,refill){
+  if(set&&App._dup){App._dup=null;$('#pf-dup').hidden=true;$('#pf-save').textContent='儲存'}
   const s=stu($('#pf-sid').value),k=$('#pf-kind').dataset.v,h=$('#pf-hint'),cr=$('#pf-credit');h.hidden=false;
   if(k==='term'){
     const T=termById($('#pf-term').value);if(!T){h.innerHTML='還沒有設定期別，請到「設定」新增。';cr.hidden=true;return}
@@ -1219,7 +1233,7 @@ function tfPreview(){
   const st=$('#tf-start').value,w=+$('#tf-weeks').value||0;if(!st||!w){$('#tf-hint').textContent='請填開始日期與週數';return}
   const end=termEnd(st,w);const cnt={};for(let d=st;d<=end;d=addDays(d,1))if(!(S.closures||[]).some(c=>c.date===d&&!c.slotId))cnt[wd(d)]=(cnt[wd(d)]||0)+1;
   const ncl=(S.closures||[]).filter(c=>c.date>=st&&c.date<=end).length;
-  const ws=[...new Set(S.slots.map(x=>x.wd))].sort((a,b)=>((a+6)%7)-((b+6)%7));
+  const ws=[...new Set(slotsSorted().map(x=>x.wd))].sort((a,b)=>((a+6)%7)-((b+6)%7));
   $('#tf-hint').innerHTML=`結束日 <b>${end}</b><br>一週一堂：${ws.map(w=>`週${WD[w]} <b>${cnt[w]||0}</b> 堂`).join('　')}${ncl?`<br><span class="muted">已扣掉這期的 ${ncl} 筆停課</span>`:''}`;
 }
 
@@ -1304,7 +1318,7 @@ function copyText(t,box){
 function rosterPlan(d,base){
   const lvByName=n=>base.levels.find(l=>l.name===n);
   const newLv=[...new Set([...(d.levels||[]),...d.students.map(s=>s.level),...d.slots.map(s=>s.level)].filter(Boolean))].filter(n=>!lvByName(n));
-  const slotMatch=x=>base.slots.find(s=>s.wd===x.wd&&s.start===x.start&&((level(s.level)||{}).name||'')===(x.level||''));
+  const slotMatch=x=>base.slots.find(s=>!s.off&&s.wd===x.wd&&s.start===x.start&&((level(s.level)||{}).name||'')===(x.level||''));
   const newSlots=d.slots.filter(x=>!slotMatch(x));
   const names=new Set(base.students.filter(s=>s.active).map(s=>s.name));
   const newStu=d.students.filter(s=>!names.has(s.name)),skip=d.students.filter(s=>names.has(s.name));
@@ -1333,7 +1347,7 @@ function rosterApply(d,from){
   P.newLv.forEach(n=>S.levels.push({id:uid(),name:n,tone:S.levels.reduce((m,l)=>Math.max(m,l.tone),-1)+1}));
   const lvId=n=>(S.levels.find(l=>l.name===n)||{}).id||'';
   P.newSlots.forEach(x=>S.slots.push({id:uid(),wd:x.wd,start:x.start,end:x.end,name:x.name||'',level:lvId(x.level)}));
-  const slotId=s=>(S.slots.find(x=>x.wd===s.wd&&x.start===s.start&&x.level===lvId(s.level))||{}).id;
+  const slotId=s=>(S.slots.find(x=>!x.off&&x.wd===s.wd&&x.start===s.start&&x.level===lvId(s.level))||{}).id;
   let T=null;
   if(d.term){T=S.terms.find(t=>t.name===d.term.name);if(!T){T={id:uid(),name:d.term.name,start:d.term.start,weeks:+d.term.weeks,price:+d.term.price};S.terms.push(T)}
     if(d.term.topics){T.topics={};for(const [n,arr] of Object.entries(d.term.topics)){const id=lvId(n);if(id)T.topics[id]=arr}}}
@@ -1428,7 +1442,7 @@ function report(sid){
     <div class="kpis"><div class="kpi"><span>應上</span><b>${R.ts.total}</b></div><div class="kpi"><span>出席</span><b>${R.ts.present+R.ts.makeup}</b></div><div class="kpi"><span>沒來</span><b>${R.ts.absent}</b></div></div>
     ${R.ts.absentDates.length?`<p class="muted">沒來：${R.ts.absentDates.map(mdwk).join('、')}</p>`:''}</div>`:''}
   <div class="rp-sec"><h4>補課</h4><p>${R.pend.length?`待補 <b>${R.pend.length}</b> 堂（${R.pend.map(r=>md(r.date)).join('、')}）`:'沒有待補的課'}</p>
-    ${R.mks.length?`<p>已排補課：${R.mks.map(m=>mdwk(m.date)+' '+slot(m.slotId).start).join('、')}</p>`:''}</div>
+    ${R.mks.length?`<p>已排補課：${R.mks.map(m=>mdwk(m.date)+' '+(slot(m.slotId)||{start:''}).start).join('、')}</p>`:''}</div>
   ${R.cls.length?`<div class="rp-sec"><h4>停課通知</h4><p>${R.cls.map(mdwk).join('、')} 停課</p></div>`:''}
   <div class="rp-sec"><h4>學費</h4><p>${R.owe?`<b class="bal-neg">尚有 ${money(R.owe)} 未繳</b>`:'學費已繳清'}</p></div>
   <div class="rp-sec"><h4>最近上課</h4><p class="num" style="line-height:1.9">${R.recent.map(r=>`${md(r.date)} ${r.status==='present'?'到':'沒來'}${r.mk?'(補)':''}`).join('　')||'尚無紀錄'}</p></div></div>
@@ -1442,7 +1456,7 @@ function reportText(sid){
   L.push(`剩餘堂數：${R.b} 堂`);
   if(R.ts)L.push(`${R.cur.name}：出席 ${R.ts.present+R.ts.makeup} 堂、沒來 ${R.ts.absent} 堂${R.ts.absentDates.length?'（'+R.ts.absentDates.map(md).join('、')+'）':''}`);
   L.push(R.pend.length?`待補課：${R.pend.map(r=>md(r.date)).join('、')}`:'待補課：無');
-  if(R.mks.length)L.push(`已排補課：${R.mks.map(m=>mdwk(m.date)+' '+slot(m.slotId).start).join('、')}`);
+  if(R.mks.length)L.push(`已排補課：${R.mks.map(m=>mdwk(m.date)+' '+(slot(m.slotId)||{start:''}).start).join('、')}`);
   if(R.cls.length)L.push(`停課：${R.cls.map(mdwk).join('、')}`);
   L.push(R.owe?`未繳學費：${money(R.owe)}`:'學費：已繳清');
   if(S.settings.studio)L.push(`— ${S.settings.studio}`);
@@ -1714,11 +1728,11 @@ async function cloudPush(force){
   if(CLOUD.busy){CLOUD.again=true;return}
   if(!navigator.onLine){setCloud('offline');return}
   CLOUD.busy=true;setCloud('syncing');
-  const fv=firebase.firestore.FieldValue;let merged=false;
+  const fv=firebase.firestore.FieldValue,dflt=k=>k==='core'?'{}':'[]';let merged=false;
   try{
     const parts=splitParts(S),base=CM.base||(CM.base={});
     for(const k of new Set([...Object.keys(parts),...Object.keys(base)])){
-      const json=parts[k]??(k==='core'?'{}':'[]'),h=hashStr(json),b=base[k]||{rev:0,hash:''};
+      const json=splitParts(S)[k]??dflt(k),h=hashStr(json),b=base[k]||{rev:0,hash:''};
       if(h===b.hash&&!force)continue;
       const ref=partsCol().doc(k);
       const res=await CLOUD.db.runTransaction(async tx=>{
@@ -1729,10 +1743,13 @@ async function cloudPush(force){
         tx.set(ref,{json:out,rev:rrev+1,device:CM.device,updatedAt:fv.serverTimestamp()});
         return {rev:rrev+1,json:out};
       });
-      base[k]={rev:res.rev,hash:hashStr(res.json)};CB[k]=res.json;
-      if(res.json!==json){parts[k]=res.json;merged=true}
+      if(!base[k]||base[k].rev<=res.rev){base[k]={rev:res.rev,hash:hashStr(res.json)};CB[k]=res.json}
+      // 等雲端回應時老師可能又存了東西：用「送出時的內容」當基準合併，不能直接拿雲端結果蓋掉
+      const now=splitParts(S),cur=now[k]??dflt(k);if(cur!==json)CLOUD.again=true;
+      if(res.json!==json){now[k]=cur===json?res.json:JSON.stringify(merge3(JSON.parse(json),JSON.parse(cur),JSON.parse(res.json)));
+        S=joinParts(now);normalize();saveLocal();merged=true}
     }
-    if(merged){S=joinParts(parts);normalize();saveLocal();render()}
+    if(merged)render();
     CM.lastSync=Date.now();cmSave();setCloud('ok');
   }catch(e){setCloud(navigator.onLine?'error':'offline',errMsg(e));setTimeout(()=>cloudSchedule(0),30000)}
   finally{CLOUD.busy=false;if(CLOUD.again){CLOUD.again=false;cloudSchedule(200)}}
@@ -2382,15 +2399,22 @@ const wqAll=()=>wqDo('readonly',st=>st.getAll()).then(a=>a||[]).catch(()=>[]);
 // 每位學生有幾張還沒上傳
 async function wqRefresh(){const a=await wqAll(),m={};for(const x of a)m[x.sid]=(m[x.sid]||0)+1;const ch=JSON.stringify(m)!==JSON.stringify(WK.pend||{});WK.pend=m;if(ch&&UI.tab==='works')render();return a}
 async function wkPrep(files){
-  WK.items=[];WK.total=files.length;WK.done=0;wkBusySheet('自動裁切中…');
+  // 處理照片要幾秒，期間可能切到別的學生：一開始就記住是誰、哪件作品，之後都用這份
+  const me={sid:WK.sid,title:(WK.title||'').trim(),term:WK.term||'',kind:WK.kind},items=[],n=files.length;let done=0;
+  const job=WK.job={};WK.items=[];WK.total=n;WK.done=0;wkBusySheet('自動裁切中…');
   for(const f of files){
     try{const c=await fileToCanvas(f);let r=null;try{r=detectPaper(c)}catch(e){r=null}
-      const x={id:uid()+Date.now().toString(36),sid:WK.sid,f,quad:r?r.q:fullQuad(c),conf:r?r.conf:0,found:!!r,crop:true,title:(WK.title||'').trim(),term:WK.term||'',kind:WK.kind,at:Date.now()};x.rot=rotGet(x.sid,x.title);
-      x.prev=wkPrev(c,x);c.width=0;c.height=0;WK.items.push(x);await wqPut(x)}
+      const x={id:uid()+Date.now().toString(36),...me,f,quad:r?r.q:fullQuad(c),conf:r?r.conf:0,found:!!r,crop:true,at:Date.now()};x.rot=rotGet(x.sid,x.title);
+      x.prev=wkPrev(c,x);c.width=0;c.height=0;items.push(x);await wqPut(x)}
     catch(e){toast(e.message||'讀不到這張照片')}
-    WK.done++;const pg=$('.wk-prog i');if(pg&&pg.style)pg.style.width=Math.round(WK.done/WK.total*100)+'%';
+    done++;if(WK.job===job){WK.done=done;const pg=$('.wk-prog i');if(pg&&pg.style)pg.style.width=Math.round(done/n*100)+'%'}
     await new Promise(r=>setTimeout(r,0))}
-  wqRefresh();wkReview()}
+  await wqRefresh();
+  if(WK.job===job&&WK.sid===me.sid&&UI.tab==='works'&&!WK.busy){WK.items=items;wkReview();return}
+  // 已經切到別的學生：不跳出確認畫面，照片留在原本那位學生的「還沒上傳」
+  if(WK.job===job)wkBusyClose();
+  if(items.length)toast(`${(stu(me.sid)||{}).name||''} 的 ${items.length} 張照片處理好了，到他的相簿上傳`)}
+const wkBusyClose=()=>{if(!$('#sheet').hidden&&$('#sheet-body .wk-prog'))closeSheet()};
 const worksActions={
   wkQ(v,e){if(App._ime||(e&&e.isComposing))return;WK.q=v;render();const i=$('#wk-q');if(i&&i.focus){i.focus();i.setSelectionRange(v.length,v.length)}},
   wkOpen(id){WK.sid=id;WK.photos=null;WK.title=null;WK.term=null;WK.custom=false;WK.err='';render();window.scrollTo(0,0);if(stu(id).album){wkLoad();wkCleanOld(stu(id))}},
@@ -2413,10 +2437,12 @@ const worksActions={
     try{const c=await fileToCanvas(x.f);WK.cur={c,i,quad:x.quad.map(p=>p.slice())};cropSheet()}catch(e){toast('讀不到這張照片')}},
   wkEditDone(crop){const x=WK.items[WK.cur.i];x.crop=crop;if(crop){x.quad=WK.cur.quad;x.conf=1}x.prev=wkPrev(WK.cur.c,x);WK.cur=null;wqPut(x);wkReview()},
   // 待上傳的照片轉 90 度：只轉預覽小圖（很快），上傳時才轉原圖；同一件作品之後的照片會記住這個方向
-  async wkRot(i,all){const x=WK.items[i];if(!x)return;x.rot=((x.rot||0)+1)%4;
-    try{const im=new Image();im.src=x.prev;await im.decode();const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);
-      x.prev=rotCanvas(c,1).toDataURL('image/jpeg',.7);const el=$('#wk-pv-'+i);if(el&&el.src!==undefined)el.src=x.prev}catch(e){}
-    await wqPut(x);if(!all){rotSet(x.sid,x.title,x.rot);try{haptic('light')}catch(e){}}},
+  // 一次只轉一張、一個一個來：連按時每次都從上一次轉好的圖接著轉，預覽和實際上傳才會一樣
+  wkRot(i,all){const x=WK.items[i];if(!x)return Promise.resolve();
+    return WK.rotQ=(WK.rotQ||Promise.resolve()).then(async()=>{
+      const im=new Image();im.src=x.prev;await im.decode();const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);
+      x.prev=rotCanvas(c,1).toDataURL('image/jpeg',.7);x.rot=((x.rot||0)+1)%4;const el=$('#wk-pv-'+WK.items.indexOf(x));if(el)el.src=x.prev;
+      await wqPut(x);if(!all){rotSet(x.sid,x.title,x.rot);try{haptic('light')}catch(e){}}}).catch(()=>toast('這張轉不動，請再試一次'))},
   async wkRotAll(){for(let i=0;i<WK.items.length;i++)await App.wkRot(i,true);const x=WK.items[0];if(x)rotSet(x.sid,x.title,x.rot)},
   // 已上傳的照片轉方向：讀原圖、轉好，原圖和縮圖一起換掉
   async wkRotSaved(pid,r){const s=stu(WK.sid),p=(WK.photos||[]).find(x=>x.id===pid);if(!p||WK.busy)return;WK.busy=true;
@@ -2434,20 +2460,24 @@ const worksActions={
     confirmSheet(`不要這 ${n} 張照片？它們還沒上傳，刪掉就找不回來了。`,'刪掉照片',async()=>{const it=WK.items;WK.items=[];WK.cur=null;for(const x of it)await wqDel(x.id);await wqRefresh();render()})},
   // 打開這位學生還沒上傳的照片
   async wkPending(sid){const a=(await wqAll()).filter(x=>x.sid===sid).sort((p,q)=>(p.at||0)-(q.at||0));if(!a.length){wqRefresh();return}WK.items=a;wkReview()},
-  async wkUploadAll(){if(WK.busy)return;const s=stu(WK.sid),it=WK.items.slice();if(!it.length)return;WK.busy=true;
+  async wkUploadAll(){if(WK.busy)return;const batch=WK.items,it=batch.slice();if(!it.length)return;WK.busy=true;await WK.rotQ;
     WK.total=it.length;WK.done=0;wkBusySheet('上傳中…');let ok=0,fail=0;const left=[];
-    const a=albumsCol().doc(s.album.aid),fv=firebase.firestore.FieldValue,base=Date.now();
+    const fv=firebase.firestore.FieldValue,base=Date.now();
     for(const x of it){
-      try{const c=await fileToCanvas(x.f),out=rotCanvas(x.crop?warp(c,x.quad):c,x.rot),img=toJpeg(out),thumb=thumbOf(out),pid=Date.now().toString(36)+uid();
+      // 每張都傳到照片自己記的那位學生，不看現在畫面開著誰
+      try{const s=stu(x.sid);if(!s||!s.album)throw new Error('這位學生沒有相簿');const a=albumsCol().doc(s.album.aid),c=await fileToCanvas(x.f),out=rotCanvas(x.crop?warp(c,x.quad):c,x.rot),img=toJpeg(out),thumb=thumbOf(out),pid=Date.now().toString(36)+uid();
         const T=termById(x.term),meta={work:x.title||'',term:T?T.id:'',termName:T?T.name:'',kind:x.kind||'process',date:today(),at:base+ok,thumb,w:out.width,h:out.height};
         const bt=CLOUD.db.batch();bt.set(a.collection('photos').doc(pid),meta);bt.set(a.collection('full').doc(pid),{img});bt.update(a,{count:fv.increment(1),updatedAt:fv.serverTimestamp()});
         await bt.commit();ok++;await wqDel(x.id);if(out!==c){out.width=0;out.height=0}c.width=0;c.height=0;// iPhone 上畫布不會馬上回收，用完就清掉
-        if(WK.photos)WK.photos.unshift({id:pid,...meta});s.album.count=(s.album.count||0)+1}
+        if(WK.photos&&WK.sid===x.sid)WK.photos.unshift({id:pid,...meta});s.album.count=(s.album.count||0)+1}
       catch(e){fail++;left.push(x);WK.lastErr=errMsg(e)}
       WK.done++;const pg=$('.wk-prog i');if(pg&&pg.style)pg.style.width=Math.round(WK.done/WK.total*100)+'%'}
     WK.busy=false;if(ok)save();await wqRefresh();
+    // 上傳途中離開了：不要跳出視窗，也不要關掉老師正在填的表單
+    const here=WK.items===batch&&WK.sid===it[0].sid&&UI.tab==='works';
+    if(!here){wkBusyClose();if(WK.items===batch)WK.items=[];render();toast(fail?`已上傳 ${ok} 張，${fail} 張還留在手機`:`已上傳 ${ok} 張`);return}
     if(fail){WK.items=left;wkReview();toast(`已上傳 ${ok} 張，${fail} 張還留在手機：${WK.lastErr}`)}
-    else{WK.items=[];closeSheet();render();toast(`已上傳 ${ok} 張`)}},
+    else{WK.items=[];wkBusyClose();render();toast(`已上傳 ${ok} 張`)}},
   wkEditMeta(pid){const p=(WK.photos||[]).find(x=>x.id===pid);if(!p)return;WK.ed={pid,term:p.term||'',work:p.work||'',kind:p.kind||'process',custom:false};wkMetaSheet()},
   wkEdTerm(v){WK.ed.term=v;WK.ed.custom=false;const o=wkWorkOpts(stu(WK.sid),v);if(!o.all.has(WK.ed.work))WK.ed.custom=!!WK.ed.work;wkMetaSheet()},
   wkEdWork(v){if(v==='__new'){WK.ed.custom=true;WK.ed.work='';wkMetaSheet();const i=$('#wke-title');if(i&&i.focus)i.focus();return}WK.ed.custom=false;WK.ed.work=v;wkMetaSheet()},
@@ -2699,6 +2729,11 @@ const App=window.App={
   savePay(pid){const raw=$('#pf-lessons').value;if(raw===''||+raw<0){toast('請輸入堂數');return}
     const k=$('#pf-kind').dataset.v,paid=$('#pf-paid').checked,date=$('#pf-date').value||today();
     const d={sid:$('#pf-sid').value,kind:k,termId:k==='term'?$('#pf-term').value:null,lessons:+raw,amount:+$('#pf-amount').value||0,date,paid,method:$('#pf-method').value,note:$('#pf-note').value.trim()};
+    // 同一位學生同一期已經有繳費單：先提醒，再按一次才會多開（隔 0.8 秒，手滑連按不算）
+    const dup=!pid&&k==='term'&&S.purchases.filter(p=>p.sid===d.sid&&p.termId===d.termId);
+    if(dup&&dup.length&&!(App._dup&&Date.now()-App._dup>800)){if(!App._dup)App._dup=Date.now();const h=$('#pf-dup');h.hidden=false;
+      h.innerHTML=`<b>${esc(stu(d.sid).name)} 的 ${esc((termById(d.termId)||{}).name||'')} 已經有 ${dup.length} 筆繳費</b>（${dup.map(p=>`${p.lessons} 堂 ${money(p.amount)} ${p.paid?'已收':'未收'}`).join('、')}）。再存一筆，堂數和金額會重複計算。`;
+      $('#pf-save').textContent='還是要再開一筆';h.scrollIntoView({block:'nearest'});return}
     if(pid){const p=S.purchases.find(x=>x.id===pid),was=p.paid;d.kind=p.kind;d.termId=p.termId;Object.assign(p,d);p.paidDate=paid?(was&&p.paidDate?p.paidDate:today()):''}
     else{const np={id:uid(),...d,paidDate:paid?date:''};
       if(k==='term'){np.adj=+$('#pf-adj').value||0;np.adjReason=$('#pf-adjr').value.trim();const T=termById(d.termId);
@@ -2709,11 +2744,23 @@ const App=window.App={
   makeBill(sid,tid){payForm(sid,null,{termId:tid,unpaid:true})},
   saveSlotDef(id){const d={wd:+$('#se-wd').value,start:$('#se-start').value,end:$('#se-end').value,name:$('#se-name').value.trim(),level:$('#se-level').value};
     if(!d.start||!d.end||d.end<=d.start){toast('結束時間要晚於開始時間');return}
-    if(S.slots.some(x=>x.id!==id&&x.wd===d.wd&&x.start===d.start&&(x.level||'')===(d.level||''))){toast('這個類別在同一時間已經有時段了');return}
+    if(S.slots.some(x=>!x.off&&x.id!==id&&x.wd===d.wd&&x.start===d.start&&(x.level||'')===(d.level||''))){toast('這個類別在同一時間已經有時段了');return}
+    if(id&&slot(id).wd!==d.wd&&S.records.some(r=>r.key===id)){App._sd={id,d};const f=slotCut(id),mk=slotMks(id,f),n=S.students.filter(s=>s.active&&slotOn(s,f)===id).length;
+      confirmSheet(`把「${esc(slotFull(slot(id)))}」改到週${WD[d.wd]} ${d.start}？<br>從 ${mdwk(f)} 起改，${n} 位學生會一起換過去。以前的點名紀錄會留在原本的星期，不受影響。${mkNote(mk)}`,'改星期',()=>App._slotMove(),false);return}
     if(id)Object.assign(slot(id),d);else S.slots.push({id:uid(),...d});save();closeSheet();render();toast('已儲存時段')},
-  askDelSlot(id){const n=S.students.filter(s=>s.active&&curSlot(s)===id).length;
-    if(n){toast(`還有 ${n} 位學生在這個時段，請先替他們調整時段`);return}
-    confirmSheet(`刪除「${esc(slotFull(slot(id)))}」？過去的點名紀錄會保留。`,'刪除',()=>{S.slots=S.slots.filter(x=>x.id!==id);save();render()})},
+  // 改星期：舊時段封存、開一個新時段，學生從生效日起換過去
+  _slotMove(){const {id,d}=App._sd,f=slotCut(id),nid=uid();
+    for(const s of S.students){const on=slotOn(s,f)===id;
+      s.slotHist=(s.slotHist||[]).map(h=>h.slotId===id&&h.from>=f?{...h,slotId:nid}:h);
+      if(on&&!s.slotHist.some(h=>h.from===f))s.slotHist.push({from:f,slotId:nid})}
+    dropMks(slotMks(id,f));slot(id).off=f;S.slots.push({id:nid,...d});save();render();toast(`已改到週${WD[d.wd]}，${md(f)} 起生效`)},
+  askDelSlot(id){const td=today(),n=S.students.filter(s=>s.active&&(curSlot(s)===id||(s.slotHist||[]).some(h=>h.from>td&&h.slotId===id))).length;
+    if(n){toast(`還有 ${n} 位學生在這個時段（或之後會換過來），請先替他們調整時段`);return}
+    const f=slotCut(id),mk=slotMks(id,f);
+    confirmSheet(`刪除「${esc(slotFull(slot(id)))}」？過去的點名紀錄會保留。${mkNote(mk)}`,'刪除',()=>{dropMks(slotMks(id,f));
+      // 有人用過就封存，過去的統計才算得出來；完全沒用過才真的刪掉
+      if(S.records.some(r=>r.key===id)||S.makeups.some(m=>m.slotId===id)||S.students.some(s=>(s.slotHist||[]).some(h=>h.slotId===id)))slot(id).off=f;else S.slots=S.slots.filter(x=>x.id!==id);
+      save();render();toast('已刪除時段')})},
   saveTerm(id){const d={name:$('#tf-name').value.trim(),start:$('#tf-start').value,weeks:Math.max(1,Math.round(+$('#tf-weeks').value||0)),price:+$('#tf-price').value||0};
     if(!d.name||!d.start||!+$('#tf-weeks').value){toast('請填寫名稱、開始日期與週數');return}
     if(id)Object.assign(termById(id),d);else S.terms.push({id:uid(),...d});save();closeSheet();render();toast('已儲存期別')},
